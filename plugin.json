@@ -1,0 +1,26 @@
+{
+  "id": "official.acp-claude-code",
+  "name": "ACP 适配器 · Claude Code",
+  "version": "1.0.0",
+  "publisher": "Vantaloom",
+  "official": true,
+  "defaultEnabled": true,
+  "category": "expert",
+  "summary": "Anthropic Claude Code 独立 ACP 适配器（支持官方订阅与自定义网关双轨隔离）",
+  "description": "Anthropic Claude Code 独立 ACP 适配器（支持官方订阅与自定义网关双轨隔离）",
+  "hue": 24,
+  "hasSettings": true,
+  "routes": [],
+  "provides": [
+    "acp.adapter.claude-code"
+  ],
+  "optionalInject": [],
+  "permissions": [
+    "process",
+    "filesystem",
+    "network"
+  ],
+  "frontend": {
+    "entry": "web/index.mjs"
+  }
+}
