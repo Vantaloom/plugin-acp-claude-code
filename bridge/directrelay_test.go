@@ -37,7 +37,7 @@ func TestDirectAnthropicRelayStripReasoningRetryAndSignatureDelta(t *testing.T) 
 	}))
 	defer upstreamOAI.Close()
 
-	relay, err := startDirectAnthropicRelay(upstreamOAI.URL+"/v1", "sk-test", "")
+	relay, err := startDirectAnthropicRelay(upstreamOAI.URL+"/v1/chat/completions", "sk-test", "")
 	if err != nil {
 		t.Fatalf("startDirectAnthropicRelay: %v", err)
 	}

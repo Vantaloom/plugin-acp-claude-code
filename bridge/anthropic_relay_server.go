@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -17,7 +18,7 @@ const oaiSyntheticThinkingSig = "vtl_oai_thinking_sig"
 
 // directAnthropicRelay is an in-process loopback (`127.0.0.1:0`) Anthropic `/v1/messages` <-> OpenAI `/v1/chat/completions`
 // bridge used exclusively in `Claude Code` Dedicated Direct (`DirectTrack`) mode so users can point Claude Code directly
-// at any standard OpenAI v1 endpoint (or native Anthropic endpoint) without touching Vantaloom's global `model-gateway`.
+// at native Messages endpoints and explicitly selected Chat Completions endpoints.
 type directAnthropicRelay struct {
 	rawBaseURL string
 	apiKey     string
@@ -82,11 +83,43 @@ func (r *directAnthropicRelay) Close() {
 	}
 }
 
-func (r *directAnthropicRelay) isExplicitAnthropicURL() bool {
-	low := strings.ToLower(strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(r.rawBaseURL), "#"), "/"))
-	return strings.HasSuffix(low, "/messages") ||
-		strings.HasSuffix(low, "/anthropic") ||
-		strings.Contains(low, "api.anthropic.com")
+// Claude Code speaks Messages. Only opt into conversion when the user
+// supplies the concrete Chat Completions endpoint, never by guessing a host.
+func (r *directAnthropicRelay) usesNativeMessages() bool {
+	u, err := url.Parse(strings.TrimSuffix(strings.TrimSpace(r.rawBaseURL), "#"))
+	if err != nil {
+		return true
+	}
+	path := strings.ToLower(strings.TrimRight(u.Path, "/"))
+	return !strings.HasSuffix(path, "/chat/completions") && !strings.HasSuffix(path, "/chat/completion")
+}
+
+func (r *directAnthropicRelay) nativeURL(req *http.Request, count bool) string {
+	target, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "anthropic-v1")
+	u, e := url.Parse(target)
+	if e != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	if !strings.HasSuffix(strings.TrimSpace(r.rawBaseURL), "#") && strings.HasSuffix(u.Path, "/v1/message") {
+		u.Path += "s"
+	}
+	if count {
+		u.Path = strings.TrimRight(u.Path, "/") + "/count_tokens"
+	}
+	params := u.Query()
+	if beta := req.URL.Query().Get("beta"); beta != "" && !params.Has("beta") {
+		params.Set("beta", beta)
+		u.RawQuery = params.Encode()
+	}
+	return u.String()
+}
+func (r *directAnthropicRelay) nativeHeaders(dst, src http.Header) {
+	for _, key := range []string{"User-Agent", "X-App", "Accept", "Anthropic-Beta", "Anthropic-Version", "X-Stainless-Lang", "X-Stainless-Package-Version", "X-Stainless-OS", "X-Stainless-Arch", "X-Stainless-Runtime", "X-Stainless-Runtime-Version", "X-Stainless-Retry-Count", "X-Stainless-Timeout"} {
+		if v := src.Get(key); v != "" {
+			dst.Set(key, v)
+		}
+	}
+	r.applyUpstreamHeaders(dst, true)
 }
 
 func (r *directAnthropicRelay) applyUpstreamHeaders(h http.Header, anthropicNative bool) {
@@ -99,7 +132,7 @@ func (r *directAnthropicRelay) applyUpstreamHeaders(h http.Header, anthropicNati
 			h.Set("Authorization", "Bearer "+r.apiKey)
 		}
 	}
-	if anthropicNative {
+	if anthropicNative && h.Get("anthropic-version") == "" {
 		h.Set("anthropic-version", "2023-06-01")
 	}
 	for k, v := range r.headers {
@@ -192,23 +225,20 @@ func (r *directAnthropicRelay) handleCountTokens(w http.ResponseWriter, req *htt
 		return
 	}
 
-	if r.isExplicitAnthropicURL() {
-		msgURL, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "anthropic-v1")
+	if r.usesNativeMessages() {
+		msgURL := r.nativeURL(req, true)
 		if strings.TrimSpace(msgURL) == "" {
 			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream anthropic URL")
 			return
 		}
-		countURL := strings.TrimRight(msgURL, "/") + "/count_tokens"
+		countURL := msgURL
 		sanitized := sanitizeForgedThinkingSignaturesForNativeAnthropic(body)
 		upReq, reqErr := http.NewRequestWithContext(req.Context(), http.MethodPost, countURL, bytes.NewReader(sanitized))
 		if reqErr != nil {
 			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", reqErr.Error())
 			return
 		}
-		r.applyUpstreamHeaders(upReq.Header, true)
-		if ab := req.Header.Get("anthropic-beta"); ab != "" {
-			upReq.Header.Set("anthropic-beta", ab)
-		}
+		r.nativeHeaders(upReq.Header, req.Header)
 		resp, doErr := r.client.Do(upReq)
 		if doErr != nil {
 			writeAnthropicErr(w, http.StatusBadGateway, "api_error", doErr.Error())
@@ -237,7 +267,11 @@ func (r *directAnthropicRelay) handleModels(w http.ResponseWriter, req *http.Req
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	r.applyUpstreamHeaders(upReq.Header, r.isExplicitAnthropicURL())
+	if r.usesNativeMessages() {
+		r.nativeHeaders(upReq.Header, req.Header)
+	} else {
+		r.applyUpstreamHeaders(upReq.Header, false)
+	}
 	upReq.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(upReq)
 	if err != nil {
@@ -257,7 +291,7 @@ func (r *directAnthropicRelay) handleMessages(w http.ResponseWriter, req *http.R
 		return
 	}
 
-	if r.isExplicitAnthropicURL() {
+	if r.usesNativeMessages() {
 		r.forwardNativeAnthropic(w, req, rawBody)
 		return
 	}
@@ -320,7 +354,7 @@ func sanitizeForgedThinkingSignaturesForNativeAnthropic(rawBody []byte) []byte {
 }
 
 func (r *directAnthropicRelay) forwardNativeAnthropic(w http.ResponseWriter, req *http.Request, rawBody []byte) {
-	targetURL, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "anthropic-v1")
+	targetURL := r.nativeURL(req, false)
 	if strings.TrimSpace(targetURL) == "" {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream anthropic URL")
 		return
@@ -331,10 +365,7 @@ func (r *directAnthropicRelay) forwardNativeAnthropic(w http.ResponseWriter, req
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	r.applyUpstreamHeaders(upReq.Header, true)
-	if ab := req.Header.Get("anthropic-beta"); ab != "" {
-		upReq.Header.Set("anthropic-beta", ab)
-	}
+	r.nativeHeaders(upReq.Header, req.Header)
 	resp, err := r.client.Do(upReq)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusFailedDependency, "connection_failed", "connection_failed: "+err.Error())
