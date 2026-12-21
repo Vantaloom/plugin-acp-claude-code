@@ -198,17 +198,17 @@ func (r *directAnthropicRelay) handleCountTokens(w http.ResponseWriter, req *htt
 			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream anthropic URL")
 			return
 		}
-		countURL := strings.TrimRight(msgURL, "/") + "/count_tokens"
+		countURL := forwardQuery(strings.TrimRight(msgURL, "/")+"/count_tokens", req)
 		sanitized := sanitizeForgedThinkingSignaturesForNativeAnthropic(body)
 		upReq, reqErr := http.NewRequestWithContext(req.Context(), http.MethodPost, countURL, bytes.NewReader(sanitized))
 		if reqErr != nil {
 			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", reqErr.Error())
 			return
 		}
+		// Claude Code's client identity travels with the caller's headers (see claude_client_identity.go):
+		// upstream groups limited to Claude Code clients reject a bare Go http.Client.
+		forwardClaudeClientIdentity(upReq.Header, req.Header)
 		r.applyUpstreamHeaders(upReq.Header, true)
-		if ab := req.Header.Get("anthropic-beta"); ab != "" {
-			upReq.Header.Set("anthropic-beta", ab)
-		}
 		resp, doErr := r.client.Do(upReq)
 		if doErr != nil {
 			writeAnthropicErr(w, http.StatusBadGateway, "api_error", doErr.Error())
@@ -237,6 +237,7 @@ func (r *directAnthropicRelay) handleModels(w http.ResponseWriter, req *http.Req
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
+	forwardClaudeClientIdentity(upReq.Header, req.Header)
 	r.applyUpstreamHeaders(upReq.Header, r.isExplicitAnthropicURL())
 	upReq.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(upReq)
@@ -326,15 +327,13 @@ func (r *directAnthropicRelay) forwardNativeAnthropic(w http.ResponseWriter, req
 		return
 	}
 	sanitized := sanitizeForgedThinkingSignaturesForNativeAnthropic(rawBody)
-	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodPost, targetURL, bytes.NewReader(sanitized))
+	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodPost, forwardQuery(targetURL, req), bytes.NewReader(sanitized))
 	if err != nil {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
+	forwardClaudeClientIdentity(upReq.Header, req.Header)
 	r.applyUpstreamHeaders(upReq.Header, true)
-	if ab := req.Header.Get("anthropic-beta"); ab != "" {
-		upReq.Header.Set("anthropic-beta", ab)
-	}
 	resp, err := r.client.Do(upReq)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusFailedDependency, "connection_failed", "connection_failed: "+err.Error())
