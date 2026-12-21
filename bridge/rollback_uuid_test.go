@@ -1,8 +1,15 @@
 package bridge
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +121,213 @@ func TestClaudeNativeUUIDRollbackAndNoSidecarFiles(t *testing.T) {
 	}
 	if rbRes.Handled {
 		t.Fatal("expected Handled=false for unknown roundId")
+	}
+}
+
+const fakeClaudeRollbackEnv = "VTL_FAKE_CLAUDE_ROLLBACK_LOG"
+
+// TestHelperFakeClaudeRollback re-executes the test binary as a real `claude` CLI subprocess over stdio.
+// It logs every invocation's argv to VTL_FAKE_CLAUDE_ROLLBACK_LOG, verifies `--no-session-persistence` is
+// NEVER passed, emits real `stream-json` assistant frames with deterministic UUIDs, and supports error turns.
+func TestHelperFakeClaudeRollback(t *testing.T) {
+	logPath := os.Getenv(fakeClaudeRollbackEnv)
+	if logPath == "" {
+		t.Skip("helper process")
+	}
+	args := os.Args
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = args[i+1:]
+	}
+	if slices.Contains(args, "--no-session-persistence") {
+		os.Stderr.WriteString("unexpected --no-session-persistence")
+		os.Exit(11)
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, _ = fmt.Fprintln(f, strings.Join(args, "\t"))
+		_ = f.Close()
+	}
+
+	sid := ""
+	if i := slices.Index(args, "--session-id"); i >= 0 && i+1 < len(args) {
+		sid = args[i+1]
+	} else if i := slices.Index(args, "--resume"); i >= 0 && i+1 < len(args) {
+		sid = args[i+1]
+	}
+	if sid == "" {
+		sid = "fake-sid"
+	}
+
+	// Emit init frame
+	enc := json.NewEncoder(os.Stdout)
+	_ = enc.Encode(map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": sid,
+		"model":      "claude-sonnet-4-6",
+	})
+
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	turnNum := 0
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var in map[string]any
+		if json.Unmarshal([]byte(line), &in) != nil {
+			continue
+		}
+		if in["type"] == "control_request" {
+			reqID, _ := in["request_id"].(string)
+			_ = enc.Encode(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "success",
+					"request_id": reqID,
+					"response":   map[string]any{},
+				},
+			})
+			continue
+		}
+		if in["type"] != "user" {
+			continue
+		}
+		turnNum++
+		uuid := fmt.Sprintf("uuid-%s-turn-%d", sid[:8], turnNum)
+		if strings.Contains(line, "FAIL_THIS_TURN") {
+			_ = enc.Encode(map[string]any{
+				"type":       "result",
+				"subtype":    "error_during_execution",
+				"is_error":   true,
+				"result":     "simulated upstream failure",
+				"session_id": sid,
+			})
+			continue
+		}
+		_ = enc.Encode(map[string]any{
+			"type":       "assistant",
+			"uuid":       uuid,
+			"session_id": sid,
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": []map[string]any{{"type": "text", "text": "ok " + uuid}},
+			},
+		})
+		_ = enc.Encode(map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   false,
+			"result":     "ok",
+			"session_id": sid,
+		})
+	}
+	os.Exit(0)
+}
+
+func TestClaudeRollbackRealSubprocessE2E(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	logPath := filepath.Join(t.TempDir(), "claude-spawns.log")
+	t.Setenv(fakeClaudeRollbackEnv, logPath)
+	t.Setenv("VTL_CLAUDE_PREFIX_ARGS", `["-test.run=^TestHelperFakeClaudeRollback$","--"]`)
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer c2sW.Close()
+	defer s2cW.Close()
+
+	b := New(c2sR, s2cW, Options{
+		ClaudeExecutablePath: exe,
+		OfficialTrack:        true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	go func() { _ = b.ServeACP(ctx) }()
+
+	cliPeer := acp.NewPeer(s2cR, c2sW)
+	go func() { _ = cliPeer.Serve(ctx) }()
+
+	var initRes acp.InitializeResult
+	if err := cliPeer.Call(ctx, acp.MethodInitialize, acp.InitializeParams{ProtocolVersion: acp.V1ProtocolVersion()}, &initRes); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	cwd := t.TempDir()
+	var newRes acp.SessionNewResult
+	if err := cliPeer.Call(ctx, acp.MethodSessionNew, acp.SessionNewParams{Cwd: cwd}, &newRes); err != nil {
+		t.Fatalf("session/new: %v", err)
+	}
+	sid := newRes.SessionID
+	defer func() {
+		if s := b.getSession(sid); s != nil {
+			s.stopProcess()
+		}
+	}()
+
+	// Turn 1 (r1) + Turn 2 (r2) on live subprocess #1
+	var pr acp.SessionPromptResult
+	if err := cliPeer.Call(ctx, acp.MethodSessionPrompt, acp.SessionPromptParams{
+		SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("hello 1")}, Meta: map[string]any{"roundId": "r1"},
+	}, &pr); err != nil {
+		t.Fatalf("r1: %v", err)
+	}
+	if err := cliPeer.Call(ctx, acp.MethodSessionPrompt, acp.SessionPromptParams{
+		SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("hello 2")}, Meta: map[string]any{"roundId": "r2"},
+	}, &pr); err != nil {
+		t.Fatalf("r2: %v", err)
+	}
+
+	// Failed turn must NOT create a bogus rollback anchor.
+	_ = cliPeer.Call(ctx, acp.MethodSessionPrompt, acp.SessionPromptParams{
+		SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("FAIL_THIS_TURN")}, Meta: map[string]any{"roundId": "r_err"},
+	}, &pr)
+	var rbErr acp.SessionRollbackResult
+	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+		SessionID: sid, RoundID: "r_err", Inclusive: true,
+	}, &rbErr); err != nil || rbErr.Handled {
+		t.Fatalf("expected failed turn r_err to NOT be a valid anchor, got res=%+v err=%v", rbErr, err)
+	}
+
+	// Rollback inclusive to r2 -> kills subprocess #1, arms --resume <cliSID> --resume-session-at <uuid-turn-1>
+	var rbRes acp.SessionRollbackResult
+	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+		SessionID: sid, RoundID: "r2", Inclusive: true,
+	}, &rbRes); err != nil || !rbRes.Handled {
+		t.Fatalf("rollback r2: res=%+v err=%v", rbRes, err)
+	}
+
+	// Turn 2' spawns subprocess #2 with official --resume <cliSID> --resume-session-at <uuid-turn-1>
+	if err := cliPeer.Call(ctx, acp.MethodSessionPrompt, acp.SessionPromptParams{
+		SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("hello 2 retry")}, Meta: map[string]any{"roundId": "r2_prime"},
+	}, &pr); err != nil {
+		t.Fatalf("r2_prime: %v", err)
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read spawn log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 claude spawns (initial + post-rollback resume), got %d:\n%s", len(lines), string(rawLog))
+	}
+	spawn1 := strings.Split(lines[0], "\t")
+	spawn2 := strings.Split(lines[1], "\t")
+	origSID := ""
+	if i := slices.Index(spawn1, "--session-id"); i >= 0 && i+1 < len(spawn1) {
+		origSID = spawn1[i+1]
+	}
+	if origSID == "" {
+		t.Fatalf("spawn1 missing --session-id: %v", spawn1)
+	}
+	if !slices.Contains(spawn2, "--resume") || !slices.Contains(spawn2, origSID) {
+		t.Fatalf("spawn2 missing --resume %s: %v", origSID, spawn2)
+	}
+	wantAt := fmt.Sprintf("uuid-%s-turn-1", origSID[:8])
+	if !slices.Contains(spawn2, "--resume-session-at") || !slices.Contains(spawn2, wantAt) {
+		t.Fatalf("spawn2 missing --resume-session-at %s: %v", wantAt, spawn2)
 	}
 }
