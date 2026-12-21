@@ -106,19 +106,10 @@ func (r *directAnthropicRelay) nativeURL(req *http.Request, count bool) string {
 	if count {
 		u.Path = strings.TrimRight(u.Path, "/") + "/count_tokens"
 	}
-	params := u.Query()
-	if beta := req.URL.Query().Get("beta"); beta != "" && !params.Has("beta") {
-		params.Set("beta", beta)
-		u.RawQuery = params.Encode()
-	}
-	return u.String()
+	return forwardQuery(u.String(), req)
 }
 func (r *directAnthropicRelay) nativeHeaders(dst, src http.Header) {
-	for _, key := range []string{"User-Agent", "X-App", "Accept", "Anthropic-Beta", "Anthropic-Version", "X-Stainless-Lang", "X-Stainless-Package-Version", "X-Stainless-OS", "X-Stainless-Arch", "X-Stainless-Runtime", "X-Stainless-Runtime-Version", "X-Stainless-Retry-Count", "X-Stainless-Timeout"} {
-		if v := src.Get(key); v != "" {
-			dst.Set(key, v)
-		}
-	}
+	forwardClaudeClientIdentity(dst, src)
 	r.applyUpstreamHeaders(dst, true)
 }
 
@@ -262,7 +253,7 @@ func (r *directAnthropicRelay) handleModels(w http.ResponseWriter, req *http.Req
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream models URL")
 		return
 	}
-	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodGet, modelsURL, nil)
+	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodGet, forwardQuery(modelsURL, req), nil)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
