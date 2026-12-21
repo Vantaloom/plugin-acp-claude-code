@@ -33,8 +33,12 @@ func TestMain(m *testing.M) {
 }
 
 func runMockClaudeStreamJSONCLI() {
-	if !slices.Contains(os.Args, "--no-session-persistence") {
-		_, _ = os.Stderr.WriteString("missing --no-session-persistence\n")
+	if slices.Contains(os.Args, "--no-session-persistence") {
+		_, _ = os.Stderr.WriteString("unexpected --no-session-persistence\n")
+		os.Exit(2)
+	}
+	if !slices.Contains(os.Args, "--session-id") && !slices.Contains(os.Args, "--resume") {
+		_, _ = os.Stderr.WriteString("missing --session-id or --resume\n")
 		os.Exit(2)
 	}
 	if os.Getenv("MOCK_ASSERT_NO_BASE_URL") == "1" && os.Getenv("ANTHROPIC_BASE_URL") != "" {

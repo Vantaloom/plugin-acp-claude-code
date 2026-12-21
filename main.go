@@ -178,12 +178,27 @@ func claudeCodeAdapterSpec() adapterkit.Spec {
 
 			// Outside the official subscription the CLI runs on a config directory Vantaloom owns, never the user's
 			// ~/.claude: plan files, todos, state and settings stay with the conversation.
+			effectiveCfgDir := ""
 			if !isOfficial {
 				cfgDir, err := isolatedClaudeConfigDir(req)
 				if err != nil {
 					return err
 				}
+				effectiveCfgDir = cfgDir
 				draft.Env = append(draft.Env, "CLAUDE_CONFIG_DIR="+cfgDir)
+			} else if realCfg, err := claudeConfigDir(); err == nil {
+				effectiveCfgDir = realCfg
+			}
+
+			if rtDir := strings.TrimSpace(req.GetRuntimeDataDir()); rtDir != "" {
+				draft.SessionNewMeta["runtimeDataDir"] = rtDir
+				if resumeSID, nativeReady := bridge.PrepareNativeResume(rtDir, effectiveCfgDir); nativeReady {
+					if resumeSID != "" {
+						draft.SessionNewMeta["resumeCliSessionId"] = resumeSID
+					}
+					draft.SessionNewMeta["nativeSnapshotRestored"] = true
+					draft.RelayStrategy = acphostv1.HistoryRelayStrategy_HISTORY_RELAY_STRATEGY_NATIVE_IN_MEMORY
+				}
 			}
 
 			if reqModel != "" {

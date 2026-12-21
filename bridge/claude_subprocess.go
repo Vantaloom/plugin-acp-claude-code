@@ -94,8 +94,9 @@ type claudeSession struct {
 	modelID    string
 	modeID     string
 	effort     string
-	sysAppend  string
-	mcpCfgPath string
+	sysAppend      string
+	mcpCfgPath     string
+	runtimeDataDir string
 
 	mu                sync.Mutex
 	mp                *proc.ManagedProcess

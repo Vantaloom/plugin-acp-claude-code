@@ -245,13 +245,12 @@ func TestClaudeConfigDirResolution(t *testing.T) {
 	}
 }
 
-// The main CLI of a gateway / direct session keeps its session file under a bridge-given id; the official
-// subscription keeps --no-session-persistence and advertises no reflection.
+// Every track (including official subscription) persists its native `.jsonl` session file to support native rollback.
 func TestSessionFileAndReflectionCapsByTrack(t *testing.T) {
 	for _, official := range []bool{false, true} {
 		b := New(strings.NewReader(""), &bytes.Buffer{}, Options{OfficialTrack: official})
-		if b.keepsSessionFile() == official {
-			t.Fatalf("official=%v keepsSessionFile=%v", official, b.keepsSessionFile())
+		if !b.keepsSessionFile() {
+			t.Fatalf("official=%v keepsSessionFile=%v, want true", official, b.keepsSessionFile())
 		}
 	}
 	if id := newClaudeSessionUUID(); len(id) != 36 || id[14] != '4' || strings.Count(id, "-") != 4 {

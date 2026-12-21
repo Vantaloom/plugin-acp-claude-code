@@ -29,12 +29,10 @@ var vantaloomToolsClaudeHasNatively = []string{
 	"mcp__vantaloom__vantaloom_process_kill",
 }
 
-// keepsSessionFile: this launch's CLI writes its session file. Only outside the official subscription, where the
-// launch sets a CLAUDE_CONFIG_DIR inside the conversation's runtime directory (reset at every launch): nothing lands
-// in the user's ~/.claude, and a danger reflection can fork the session. The official subscription keeps
-// --no-session-persistence (its auto mode is Claude's own; it never reflects through Vantaloom).
+// keepsSessionFile: every track (including official subscription) persists Claude Code's native `.jsonl`
+// session file so `--resume` and native lossless context rollback work across all tracks.
 func (b *Bridge) keepsSessionFile() bool {
-	return !b.opts.OfficialTrack
+	return true
 }
 
 // claudeCommand is how this session's CLI is started: executable, arguments (alias prefix first), working folder and
