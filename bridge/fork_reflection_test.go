@@ -245,12 +245,16 @@ func TestClaudeConfigDirResolution(t *testing.T) {
 	}
 }
 
-// Every track (including official subscription) persists its native `.jsonl` session file to support native rollback.
+// All tracks keep Claude's native session file (for official --resume-session-at rollback), while
+// danger reflection remains strictly disabled on OfficialTrack.
 func TestSessionFileAndReflectionCapsByTrack(t *testing.T) {
 	for _, official := range []bool{false, true} {
 		b := New(strings.NewReader(""), &bytes.Buffer{}, Options{OfficialTrack: official})
 		if !b.keepsSessionFile() {
-			t.Fatalf("official=%v keepsSessionFile=%v, want true", official, b.keepsSessionFile())
+			t.Fatalf("official=%v expected keepsSessionFile=true", official)
+		}
+		if b.supportsDangerReflection() == official {
+			t.Fatalf("official=%v supportsDangerReflection=%v", official, b.supportsDangerReflection())
 		}
 	}
 	if id := newClaudeSessionUUID(); len(id) != 36 || id[14] != '4' || strings.Count(id, "-") != 4 {

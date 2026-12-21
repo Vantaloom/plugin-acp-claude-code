@@ -29,10 +29,15 @@ var vantaloomToolsClaudeHasNatively = []string{
 	"mcp__vantaloom__vantaloom_process_kill",
 }
 
-// keepsSessionFile: every track (including official subscription) persists Claude Code's native `.jsonl`
-// session file so `--resume` and native lossless context rollback work across all tracks.
+// keepsSessionFile: all tracks (including Official Subscription) now keep Claude's native session file so
+// native `--resume <sid> --resume-session-at <uuid>` rollback works cleanly without手工改写 JSONL.
+// Danger reflection remains strictly gated on `!b.opts.OfficialTrack`.
 func (b *Bridge) keepsSessionFile() bool {
 	return true
+}
+
+func (b *Bridge) supportsDangerReflection() bool {
+	return !b.opts.OfficialTrack
 }
 
 // claudeCommand is how this session's CLI is started: executable, arguments (alias prefix first), working folder and

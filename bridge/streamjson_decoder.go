@@ -27,6 +27,7 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 		Type            string `json:"type"`
 		Subtype         string `json:"subtype"`
 		SessionID       string `json:"session_id"`
+		UUID            string `json:"uuid"`
 		RequestID       string `json:"request_id"`
 		IsError         bool   `json:"is_error"`
 		Result          string `json:"result"`
@@ -42,6 +43,13 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 	}
 	if base.SessionID != "" {
 		b.noteClaudeSessionID(s, base.SessionID)
+	}
+	if base.Type == "assistant" && strings.TrimSpace(base.UUID) != "" {
+		s.mu.Lock()
+		if s.activeTurn != nil {
+			s.activeTurn.lastAssistantUUID = strings.TrimSpace(base.UUID)
+		}
+		s.mu.Unlock()
 	}
 
 	switch base.Type {

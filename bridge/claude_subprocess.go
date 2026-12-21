@@ -66,7 +66,14 @@ type activeTurnState struct {
 	// agentTurnID: set on a turn the CLI started by itself (agent_turns.go); its result is reported, nobody waits on doneCh.
 	agentTurnID string
 	// goalAck: the text of this turn's `<synthetic>` /goal reply (goals.go): not an error, not echoed as the reply.
-	goalAck string
+	goalAck           string
+	lastAssistantUUID string
+}
+
+type claudeRoundAnchor struct {
+	roundID           string
+	preAssistantUUID  string
+	postAssistantUUID string
 }
 
 type turnOutcome struct {
@@ -94,9 +101,8 @@ type claudeSession struct {
 	modelID    string
 	modeID     string
 	effort     string
-	sysAppend      string
-	mcpCfgPath     string
-	runtimeDataDir string
+	sysAppend  string
+	mcpCfgPath string
 
 	mu                sync.Mutex
 	mp                *proc.ManagedProcess
@@ -122,6 +128,9 @@ type claudeSession struct {
 	// resumeSessionID (L92): when an idle non-official subprocess is stopped between turns to switch to `--effort max`
 	// or reset `--effort` back to default, the next ensureClaudeProcess resumes this same CLI session id seamlessly.
 	resumeSessionID    string
+	resumeAtUUID       string
+	lastAssistantUUID  string
+	roundAnchors       []claudeRoundAnchor
 	reportedNativeDirs []acp.NativeDirReport
 	// waitingPermission: tool_use ids whose can_use_tool the host is deciding (a reflection forks only for those).
 	waitingPermission map[string]bool
@@ -307,7 +316,9 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 		return nil
 	}
 	resumeID := strings.TrimSpace(s.resumeSessionID)
+	resumeAt := strings.TrimSpace(s.resumeAtUUID)
 	s.resumeSessionID = ""
+	s.resumeAtUUID = ""
 	s.mu.Unlock()
 	cmd, err := b.claudeCommand(s)
 	if err != nil {
@@ -316,11 +327,12 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 	spawnArgs := cmd.args
 	cliSessionID := ""
 	if b.keepsSessionFile() {
-		// L75 + L92: outside the official subscription the CLI keeps its session file in the conversation's own config
-		// directory, so a danger reflection can fork it and a between-turn effort respawn can `--resume` it losslessly.
 		if resumeID != "" {
 			cliSessionID = resumeID
 			spawnArgs = append(spawnArgs, "--resume", cliSessionID)
+			if resumeAt != "" {
+				spawnArgs = append(spawnArgs, "--resume-session-at", resumeAt)
+			}
 		} else {
 			cliSessionID = newClaudeSessionUUID()
 			spawnArgs = append(spawnArgs, "--session-id", cliSessionID)

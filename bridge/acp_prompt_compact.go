@@ -189,15 +189,15 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 			return nil, err
 		}
 
-		roundID := ""
+		turnRoundID := ""
 		if p.Meta != nil {
 			if rid, ok := p.Meta["roundId"].(string); ok {
-				roundID = strings.TrimSpace(rid)
+				turnRoundID = strings.TrimSpace(rid)
 			}
 		}
-		preOffset := b.currentSessionFileSize(s)
 
 		s.mu.Lock()
+		preAssistantUUID := s.lastAssistantUUID
 		s.turnSeq++
 		ts := &activeTurnState{
 			seq:       s.turnSeq,
@@ -234,6 +234,16 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 			if s.activeTurn == ts {
 				s.activeTurn = nil
 			}
+			if !out.cancelled && !out.isErr && ts.lastAssistantUUID != "" {
+				s.lastAssistantUUID = ts.lastAssistantUUID
+				if turnRoundID != "" {
+					s.roundAnchors = append(s.roundAnchors, claudeRoundAnchor{
+						roundID:           turnRoundID,
+						preAssistantUUID:  preAssistantUUID,
+						postAssistantUUID: ts.lastAssistantUUID,
+					})
+				}
+			}
 			s.mu.Unlock()
 			if out.cancelled {
 				return acp.SessionPromptResult{StopReason: "cancelled"}, nil
@@ -241,7 +251,6 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 			if out.isErr {
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: out.errMsg}
 			}
-			b.recordRoundOffset(s, roundID, preOffset)
 			_, _ = b.refreshClaudeContextUsage(reqCtx, s)
 			return acp.SessionPromptResult{StopReason: "end_turn"}, nil
 

@@ -24,14 +24,12 @@ func isolatedClaudeConfigDir(req *acphostv1.PrepareLaunchRequest) (string, error
 		return "", connect.NewError(connect.CodeInvalidArgument, errors.New("runtime_data_dir is required to isolate the claude config directory"))
 	}
 	dir := filepath.Join(rtDir, "claude-config")
+	if err := os.RemoveAll(dir); err != nil {
+		return "", fmt.Errorf("reset isolated claude config dir %q: %w", dir, err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create isolated claude config dir %q: %w", dir, err)
 	}
-	// Refresh copied instruction/skill trees on each launch while preserving `projects/` so native Claude `.jsonl`
-	// session files survive restarts and power lossless native rollback.
-	_ = os.Remove(filepath.Join(dir, "CLAUDE.md"))
-	_ = os.RemoveAll(filepath.Join(dir, "rules"))
-	_ = os.RemoveAll(filepath.Join(dir, "skills"))
 	realCfg, err := claudeConfigDir()
 	if err != nil {
 		return "", err

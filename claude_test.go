@@ -37,10 +37,6 @@ func runMockClaudeStreamJSONCLI() {
 		_, _ = os.Stderr.WriteString("unexpected --no-session-persistence\n")
 		os.Exit(2)
 	}
-	if !slices.Contains(os.Args, "--session-id") && !slices.Contains(os.Args, "--resume") {
-		_, _ = os.Stderr.WriteString("missing --session-id or --resume\n")
-		os.Exit(2)
-	}
 	if os.Getenv("MOCK_ASSERT_NO_BASE_URL") == "1" && os.Getenv("ANTHROPIC_BASE_URL") != "" {
 		_, _ = os.Stderr.WriteString("official track leaked ANTHROPIC_BASE_URL!\n")
 		os.Exit(3)

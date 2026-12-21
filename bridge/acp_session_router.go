@@ -39,7 +39,7 @@ func (b *Bridge) registerACPHandlers() {
 				true,
 			),
 		}
-		if !b.opts.OfficialTrack {
+		if b.supportsDangerReflection() {
 			caps.Meta = acp.DangerReflectionCaps(caps.Meta, true)
 		} else {
 			caps.Meta = acp.WithLiveEffortSubset(caps.Meta, []string{"low", "medium", "high", "xhigh"})
@@ -71,7 +71,6 @@ func (b *Bridge) registerACPHandlers() {
 
 	b.registerInspect()
 	b.registerTaskHandlers()
-	b.acpPeer.Handle(methodSessionRollback, b.handleSessionRollback)
 
 	b.acpPeer.Handle(acp.MethodVantaloomDangerReflection, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p acp.DangerReflectionParams
@@ -85,6 +84,61 @@ func (b *Bridge) registerACPHandlers() {
 		return b.reflectInFork(ctx, s, p), nil
 	})
 
+	b.acpPeer.Handle(acp.MethodSessionRollback, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p acp.SessionRollbackParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: err.Error()}
+		}
+		s := b.getSession(strings.TrimSpace(p.SessionID))
+		if s == nil {
+			return acp.SessionRollbackResult{Handled: false}, nil
+		}
+		targetRound := strings.TrimSpace(p.RoundID)
+		if targetRound == "" {
+			return acp.SessionRollbackResult{Handled: false}, nil
+		}
+		s.mu.Lock()
+		if s.activeTurn != nil {
+			s.mu.Unlock()
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "cannot rollback while turn is active"}
+		}
+		cliSID := strings.TrimSpace(s.cliSessionID)
+		idx := -1
+		for i := len(s.roundAnchors) - 1; i >= 0; i-- {
+			if s.roundAnchors[i].roundID == targetRound {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || cliSID == "" {
+			s.mu.Unlock()
+			return acp.SessionRollbackResult{Handled: false}, nil
+		}
+		anchor := s.roundAnchors[idx]
+		var targetUUID string
+		if p.Inclusive {
+			targetUUID = anchor.preAssistantUUID
+			s.roundAnchors = append([]claudeRoundAnchor(nil), s.roundAnchors[:idx]...)
+		} else {
+			targetUUID = anchor.postAssistantUUID
+			s.roundAnchors = append([]claudeRoundAnchor(nil), s.roundAnchors[:idx+1]...)
+		}
+		if targetUUID == "" {
+			// Rolled back before the first turn: next turn spawns a fresh session cleanly.
+			s.resumeSessionID = ""
+			s.resumeAtUUID = ""
+			s.cliSessionID = ""
+			s.lastAssistantUUID = ""
+		} else {
+			s.resumeSessionID = cliSID
+			s.resumeAtUUID = targetUUID
+			s.lastAssistantUUID = targetUUID
+		}
+		s.mu.Unlock()
+		s.stopProcess()
+		return acp.SessionRollbackResult{Handled: true}, nil
+	})
+
 	b.acpPeer.Handle(acp.MethodSessionNew, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p acp.SessionNewParams
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -95,8 +149,6 @@ func (b *Bridge) registerACPHandlers() {
 		modeID := ""
 		effort := ""
 		mcpCfg := b.opts.MCPConfigPath
-		runtimeDataDir := ""
-		resumeCliSID := ""
 		if p.Meta != nil {
 			if v, ok := p.Meta["modelId"].(string); ok {
 				modelID = strings.TrimSpace(v)
@@ -110,12 +162,6 @@ func (b *Bridge) registerACPHandlers() {
 			if v, ok := p.Meta["mcpConfigPath"].(string); ok && strings.TrimSpace(v) != "" {
 				mcpCfg = strings.TrimSpace(v)
 			}
-			if v, ok := p.Meta["runtimeDataDir"].(string); ok && strings.TrimSpace(v) != "" {
-				runtimeDataDir = strings.TrimSpace(v)
-			}
-			if v, ok := p.Meta["resumeCliSessionId"].(string); ok && strings.TrimSpace(v) != "" {
-				resumeCliSID = strings.TrimSpace(v)
-			}
 		}
 		sysAppend := ""
 		preserveFingerprint := b.opts.OfficialTrack || b.opts.DirectTrack || !b.opts.StripNativeTools
@@ -123,13 +169,11 @@ func (b *Bridge) registerACPHandlers() {
 			sysAppend = strings.TrimSpace(p.SystemPrompt.Content)
 		}
 		sess := &claudeSession{
-			id:              sid,
-			cwd:             strings.TrimSpace(p.Cwd),
-			addDirs:         p.AdditionalDirectories,
-			modelID:         modelID,
-			modeID:          modeID,
-			runtimeDataDir:  runtimeDataDir,
-			resumeSessionID: resumeCliSID,
+			id:             sid,
+			cwd:            strings.TrimSpace(p.Cwd),
+			addDirs:        p.AdditionalDirectories,
+			modelID:        modelID,
+			modeID:         modeID,
 			effort:         effort,
 			sysAppend:      sysAppend,
 			mcpCfgPath:     mcpCfg,
