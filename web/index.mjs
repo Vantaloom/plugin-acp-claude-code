@@ -31,6 +31,7 @@ function resolveClaudeCodePoolEffort(modelId) {
 
 export default createAcpAgentPlugin({
   runtimeId: "claude-code",
+  directProtocol: "anthropic-messages",
   pluginId: "official.acp-claude-code",
   defaultName: "Claude Code",
   order: 17,
