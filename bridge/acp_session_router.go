@@ -10,6 +10,21 @@ import (
 	"vantaloom.dev/sdk/go/acp"
 )
 
+const methodSessionRollback = "session/rollback"
+
+type sessionRollbackParams struct {
+	SessionID       string   `json:"sessionId"`
+	RoundID         string   `json:"roundId"`
+	Inclusive       bool     `json:"inclusive"`
+	RemainingRounds int      `json:"remainingRounds"`
+	DroppedTurns    int      `json:"droppedTurns"`
+	KeptRoundIDs    []string `json:"keptRoundIds,omitempty"`
+}
+
+type sessionRollbackResult struct {
+	Handled bool `json:"handled"`
+}
+
 func (b *Bridge) registerACPHandlers() {
 	b.acpPeer.Handle(acp.MethodInitialize, func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p acp.InitializeParams
@@ -84,18 +99,18 @@ func (b *Bridge) registerACPHandlers() {
 		return b.reflectInFork(ctx, s, p), nil
 	})
 
-	b.acpPeer.Handle(acp.MethodSessionRollback, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p acp.SessionRollbackParams
+	b.acpPeer.Handle(methodSessionRollback, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p sessionRollbackParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: err.Error()}
 		}
 		s := b.getSession(strings.TrimSpace(p.SessionID))
 		if s == nil {
-			return acp.SessionRollbackResult{Handled: false}, nil
+			return sessionRollbackResult{Handled: false}, nil
 		}
 		targetRound := strings.TrimSpace(p.RoundID)
 		if targetRound == "" {
-			return acp.SessionRollbackResult{Handled: false}, nil
+			return sessionRollbackResult{Handled: false}, nil
 		}
 		s.mu.Lock()
 		if s.activeTurn != nil {
@@ -112,7 +127,7 @@ func (b *Bridge) registerACPHandlers() {
 		}
 		if idx < 0 || cliSID == "" {
 			s.mu.Unlock()
-			return acp.SessionRollbackResult{Handled: false}, nil
+			return sessionRollbackResult{Handled: false}, nil
 		}
 		anchor := s.roundAnchors[idx]
 		var targetUUID string
@@ -136,7 +151,7 @@ func (b *Bridge) registerACPHandlers() {
 		}
 		s.mu.Unlock()
 		s.stopProcess()
-		return acp.SessionRollbackResult{Handled: true}, nil
+		return sessionRollbackResult{Handled: true}, nil
 	})
 
 	b.acpPeer.Handle(acp.MethodSessionNew, func(ctx context.Context, raw json.RawMessage) (any, error) {

@@ -36,7 +36,7 @@ func TestClaudeNativeUUIDRollbackAndNoSidecarFiles(t *testing.T) {
 	if err := cliPeer.Call(ctx, acp.MethodInitialize, acp.InitializeParams{ProtocolVersion: acp.V1ProtocolVersion()}, &initRes); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
-	if !initRes.AgentCapabilities.SupportsRollback() {
+	if initRes.AgentCapabilities.SessionCapabilities["rollback"] == nil {
 		t.Fatal("expected Claude bridge to advertise rollback capability")
 	}
 	if !b.keepsSessionFile() {
@@ -75,8 +75,8 @@ func TestClaudeNativeUUIDRollbackAndNoSidecarFiles(t *testing.T) {
 	s.mu.Unlock()
 
 	// 1. Inclusive rollback to r2 -> resumes at uuid-turn-1 via official --resume-session-at
-	var rbRes acp.SessionRollbackResult
-	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+	var rbRes sessionRollbackResult
+	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
 		SessionID: newRes.SessionID,
 		RoundID:   "r2",
 		Inclusive: true,
@@ -94,7 +94,7 @@ func TestClaudeNativeUUIDRollbackAndNoSidecarFiles(t *testing.T) {
 	}
 
 	// 2. Inclusive rollback to r1 -> clears resumeSessionID/resumeAtUUID cleanly (fresh session)
-	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
 		SessionID: newRes.SessionID,
 		RoundID:   "r1",
 		Inclusive: true,
@@ -112,7 +112,7 @@ func TestClaudeNativeUUIDRollbackAndNoSidecarFiles(t *testing.T) {
 	}
 
 	// 3. Unknown roundId -> fail closed (Handled: false)
-	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
 		SessionID: newRes.SessionID,
 		RoundID:   "r_unknown",
 		Inclusive: true,
@@ -284,16 +284,16 @@ func TestClaudeRollbackRealSubprocessE2E(t *testing.T) {
 	_ = cliPeer.Call(ctx, acp.MethodSessionPrompt, acp.SessionPromptParams{
 		SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("FAIL_THIS_TURN")}, Meta: map[string]any{"roundId": "r_err"},
 	}, &pr)
-	var rbErr acp.SessionRollbackResult
-	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+	var rbErr sessionRollbackResult
+	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
 		SessionID: sid, RoundID: "r_err", Inclusive: true,
 	}, &rbErr); err != nil || rbErr.Handled {
 		t.Fatalf("expected failed turn r_err to NOT be a valid anchor, got res=%+v err=%v", rbErr, err)
 	}
 
 	// Rollback inclusive to r2 -> kills subprocess #1, arms --resume <cliSID> --resume-session-at <uuid-turn-1>
-	var rbRes acp.SessionRollbackResult
-	if err := cliPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{
+	var rbRes sessionRollbackResult
+	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
 		SessionID: sid, RoundID: "r2", Inclusive: true,
 	}, &rbRes); err != nil || !rbRes.Handled {
 		t.Fatalf("rollback r2: res=%+v err=%v", rbRes, err)
