@@ -1,13 +1,19 @@
 {
   "id": "official.acp-claude-code",
-  "name": "ACP 适配器 · Claude Code",
-  "version": "1.0.3",
+  "name": "Claude Code",
+  "version": "1.0.4",
+  "api": "1.0",
   "publisher": "Vantaloom",
   "official": true,
-  "defaultEnabled": true,
   "category": "expert",
-  "summary": "Anthropic Claude Code 独立 ACP 适配器（支持官方订阅与自定义网关双轨隔离）",
-  "description": "Anthropic Claude Code 独立 ACP 适配器（支持官方订阅与自定义网关双轨隔离）",
+  "summary": "在工作台里使用 Claude Code",
+  "description": "把本机的 Claude Code 接进工作台。可以用官方订阅，也可以走模型网关，两种方式的配置互不影响。已有的 Claude Code 会话可以导入后接着聊。",
+  "permissions": [
+    "process",
+    "filesystem",
+    "network"
+  ],
+  "defaultEnabled": true,
   "hue": 24,
   "hasSettings": true,
   "routes": [],
@@ -15,11 +21,6 @@
     "acp.adapter.claude-code"
   ],
   "optionalInject": [],
-  "permissions": [
-    "process",
-    "filesystem",
-    "network"
-  ],
   "frontend": {
     "entry": "web/index.mjs"
   }
