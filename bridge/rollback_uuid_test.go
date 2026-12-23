@@ -55,71 +55,57 @@ func TestClaudeNativeUUIDRollbackAndNoSidecarFiles(t *testing.T) {
 		t.Fatal("session missing")
 	}
 
-	// Simulate two completed rounds with real Claude stream-json assistant UUIDs.
+	// Two rounds, the first one's messages read from the stream.
 	s.mu.Lock()
 	s.cliSessionID = "11111111-2222-4333-8444-555555555555"
+	s.noteRoundStartLocked("r1")
 	s.activeTurn = &activeTurnState{seq: 1, seenTools: map[string]string{}, doneCh: make(chan turnOutcome, 1)}
 	s.mu.Unlock()
 	b.handleClaudeFrame(s, []byte(`{"type":"assistant","uuid":"uuid-turn-1","session_id":"11111111-2222-4333-8444-555555555555","message":{"role":"assistant","content":[]}}`))
+	b.handleClaudeFrame(s, []byte(`{"type":"assistant","uuid":"uuid-api-error","is_api_error_message":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 529"}]}}`))
 	s.mu.Lock()
-	if s.activeTurn.lastAssistantUUID != "uuid-turn-1" {
-		s.mu.Unlock()
-		t.Fatalf("expected uuid-turn-1 captured from stream-json, got %q", s.activeTurn.lastAssistantUUID)
-	}
 	s.activeTurn = nil
-	s.lastAssistantUUID = "uuid-turn-2"
-	s.roundAnchors = []claudeRoundAnchor{
-		{roundID: "r1", preAssistantUUID: "", postAssistantUUID: "uuid-turn-1"},
-		{roundID: "r2", preAssistantUUID: "uuid-turn-1", postAssistantUUID: "uuid-turn-2"},
-	}
+	s.noteRoundStartLocked("r2")
+	s.head.uuid = "uuid-turn-2"
 	s.mu.Unlock()
 
-	// 1. Inclusive rollback to r2 -> resumes at uuid-turn-1 via official --resume-session-at
-	var rbRes sessionRollbackResult
-	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
-		SessionID: newRes.SessionID,
-		RoundID:   "r2",
-		Inclusive: true,
-	}, &rbRes); err != nil {
-		t.Fatalf("session/rollback r2: %v", err)
+	rollback := func(round string, remaining int) bool {
+		t.Helper()
+		var res sessionRollbackResult
+		if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: newRes.SessionID, RoundID: round, Inclusive: true, RemainingRounds: remaining}, &res); err != nil {
+			t.Fatalf("session/rollback %s: %v", round, err)
+		}
+		return res.Handled
 	}
-	if !rbRes.Handled {
+
+	// 1. r2 goes: back to the last real message of r1 (not to the CLI's own error message).
+	if !rollback("r2", 1) {
 		t.Fatal("expected Handled=true for r2")
 	}
 	s.mu.Lock()
-	gotSID, gotAt, gotAnchors := s.resumeSessionID, s.resumeAtUUID, len(s.roundAnchors)
+	gotSID, gotAt, gotAnchors := s.cliSessionID, s.resumeAtUUID, len(s.roundAnchors)
 	s.mu.Unlock()
 	if gotSID != "11111111-2222-4333-8444-555555555555" || gotAt != "uuid-turn-1" || gotAnchors != 1 {
 		t.Fatalf("unexpected rollback state: sid=%q at=%q anchors=%d", gotSID, gotAt, gotAnchors)
 	}
 
-	// 2. Inclusive rollback to r1 -> clears resumeSessionID/resumeAtUUID cleanly (fresh session)
-	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
-		SessionID: newRes.SessionID,
-		RoundID:   "r1",
-		Inclusive: true,
-	}, &rbRes); err != nil {
-		t.Fatalf("session/rollback r1: %v", err)
+	// 2. r1 goes while the conversation keeps earlier rounds: this session only knows them from r1's handoff.
+	if rollback("r1", 3) {
+		t.Fatal("rounds that stay were dropped with r1")
 	}
-	if !rbRes.Handled {
+	// With nothing before r1 the next prompt starts a new session.
+	if !rollback("r1", 0) {
 		t.Fatal("expected Handled=true for r1")
 	}
 	s.mu.Lock()
-	gotSID, gotAt, gotAnchors = s.resumeSessionID, s.resumeAtUUID, len(s.roundAnchors)
+	gotSID, gotAt, gotAnchors = s.cliSessionID, s.resumeAtUUID, len(s.roundAnchors)
 	s.mu.Unlock()
 	if gotSID != "" || gotAt != "" || gotAnchors != 0 {
 		t.Fatalf("expected clean reset on r1 inclusive rollback, got sid=%q at=%q anchors=%d", gotSID, gotAt, gotAnchors)
 	}
 
 	// 3. Unknown roundId -> fail closed (Handled: false)
-	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
-		SessionID: newRes.SessionID,
-		RoundID:   "r_unknown",
-		Inclusive: true,
-	}, &rbRes); err != nil {
-		t.Fatalf("session/rollback unknown: %v", err)
-	}
-	if rbRes.Handled {
+	if rollback("r_unknown", 1) {
 		t.Fatal("expected Handled=false for unknown roundId")
 	}
 }
@@ -170,6 +156,7 @@ func TestHelperFakeClaudeRollback(t *testing.T) {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	turnNum := 0
+	project := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "work")
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -195,6 +182,9 @@ func TestHelperFakeClaudeRollback(t *testing.T) {
 			continue
 		}
 		turnNum++
+		// Like the real CLI, the session file appears with the first prompt.
+		_ = os.MkdirAll(project, 0o700)
+		_ = os.WriteFile(filepath.Join(project, sid+".jsonl"), []byte("{}\n"), 0o600)
 		uuid := fmt.Sprintf("uuid-%s-turn-%d", sid[:8], turnNum)
 		if strings.Contains(line, "FAIL_THIS_TURN") {
 			_ = enc.Encode(map[string]any{
@@ -233,6 +223,7 @@ func TestClaudeRollbackRealSubprocessE2E(t *testing.T) {
 	}
 	logPath := filepath.Join(t.TempDir(), "claude-spawns.log")
 	t.Setenv(fakeClaudeRollbackEnv, logPath)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("VTL_CLAUDE_PREFIX_ARGS", `["-test.run=^TestHelperFakeClaudeRollback$","--"]`)
 
 	c2sR, c2sW := io.Pipe()
@@ -280,21 +271,20 @@ func TestClaudeRollbackRealSubprocessE2E(t *testing.T) {
 		t.Fatalf("r2: %v", err)
 	}
 
-	// Failed turn must NOT create a bogus rollback anchor.
+	// A failed round is the one people retry: it can be taken back too, and leaves the session where r2 ended.
 	_ = cliPeer.Call(ctx, acp.MethodSessionPrompt, acp.SessionPromptParams{
 		SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("FAIL_THIS_TURN")}, Meta: map[string]any{"roundId": "r_err"},
 	}, &pr)
-	var rbErr sessionRollbackResult
-	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
-		SessionID: sid, RoundID: "r_err", Inclusive: true,
-	}, &rbErr); err != nil || rbErr.Handled {
-		t.Fatalf("expected failed turn r_err to NOT be a valid anchor, got res=%+v err=%v", rbErr, err)
-	}
-
-	// Rollback inclusive to r2 -> kills subprocess #1, arms --resume <cliSID> --resume-session-at <uuid-turn-1>
 	var rbRes sessionRollbackResult
 	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
-		SessionID: sid, RoundID: "r2", Inclusive: true,
+		SessionID: sid, RoundID: "r_err", Inclusive: true, RemainingRounds: 2,
+	}, &rbRes); err != nil || !rbRes.Handled {
+		t.Fatalf("rollback of the failed round: res=%+v err=%v", rbRes, err)
+	}
+
+	// Rollback inclusive to r2 -> stops the CLI, the next one gets --resume <cliSID> --resume-session-at <uuid-turn-1>
+	if err := cliPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{
+		SessionID: sid, RoundID: "r2", Inclusive: true, RemainingRounds: 1,
 	}, &rbRes); err != nil || !rbRes.Handled {
 		t.Fatalf("rollback r2: res=%+v err=%v", rbRes, err)
 	}

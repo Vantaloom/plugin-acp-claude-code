@@ -10,21 +10,6 @@ import (
 	"vantaloom.dev/sdk/go/acp"
 )
 
-const methodSessionRollback = "session/rollback"
-
-type sessionRollbackParams struct {
-	SessionID       string   `json:"sessionId"`
-	RoundID         string   `json:"roundId"`
-	Inclusive       bool     `json:"inclusive"`
-	RemainingRounds int      `json:"remainingRounds"`
-	DroppedTurns    int      `json:"droppedTurns"`
-	KeptRoundIDs    []string `json:"keptRoundIds,omitempty"`
-}
-
-type sessionRollbackResult struct {
-	Handled bool `json:"handled"`
-}
-
 func (b *Bridge) registerACPHandlers() {
 	b.acpPeer.Handle(acp.MethodInitialize, func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p acp.InitializeParams
@@ -99,60 +84,7 @@ func (b *Bridge) registerACPHandlers() {
 		return b.reflectInFork(ctx, s, p), nil
 	})
 
-	b.acpPeer.Handle(methodSessionRollback, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p sessionRollbackParams
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: err.Error()}
-		}
-		s := b.getSession(strings.TrimSpace(p.SessionID))
-		if s == nil {
-			return sessionRollbackResult{Handled: false}, nil
-		}
-		targetRound := strings.TrimSpace(p.RoundID)
-		if targetRound == "" {
-			return sessionRollbackResult{Handled: false}, nil
-		}
-		s.mu.Lock()
-		if s.activeTurn != nil {
-			s.mu.Unlock()
-			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "cannot rollback while turn is active"}
-		}
-		cliSID := strings.TrimSpace(s.cliSessionID)
-		idx := -1
-		for i := len(s.roundAnchors) - 1; i >= 0; i-- {
-			if s.roundAnchors[i].roundID == targetRound {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 || cliSID == "" {
-			s.mu.Unlock()
-			return sessionRollbackResult{Handled: false}, nil
-		}
-		anchor := s.roundAnchors[idx]
-		var targetUUID string
-		if p.Inclusive {
-			targetUUID = anchor.preAssistantUUID
-			s.roundAnchors = append([]claudeRoundAnchor(nil), s.roundAnchors[:idx]...)
-		} else {
-			targetUUID = anchor.postAssistantUUID
-			s.roundAnchors = append([]claudeRoundAnchor(nil), s.roundAnchors[:idx+1]...)
-		}
-		if targetUUID == "" {
-			// Rolled back before the first turn: next turn spawns a fresh session cleanly.
-			s.resumeSessionID = ""
-			s.resumeAtUUID = ""
-			s.cliSessionID = ""
-			s.lastAssistantUUID = ""
-		} else {
-			s.resumeSessionID = cliSID
-			s.resumeAtUUID = targetUUID
-			s.lastAssistantUUID = targetUUID
-		}
-		s.mu.Unlock()
-		s.stopProcess()
-		return sessionRollbackResult{Handled: true}, nil
-	})
+	b.registerRollback() // session_rollback.go
 
 	b.acpPeer.Handle(acp.MethodSessionNew, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p acp.SessionNewParams
@@ -329,9 +261,8 @@ func (b *Bridge) registerACPHandlers() {
 			}
 			s.mu.Lock()
 			s.effort = normEff
-			s.resumeSessionID = cliSID
 			s.mu.Unlock()
-			s.stopProcess()
+			s.stopProcess() // the next prompt starts the CLI again on the same session
 
 		default:
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: fmt.Sprintf("unsupported configId %q", p.ConfigID)}

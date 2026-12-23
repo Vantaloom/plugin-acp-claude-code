@@ -20,17 +20,13 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 			Name   string `json:"name"`
 			Status string `json:"status"`
 		} `json:"mcp_servers"`
-		Attempt         int             `json:"attempt"`
-		MaxRetries      int             `json:"max_retries"`
-		ErrorStatus     *int            `json:"error_status"`
-		Error           json.RawMessage `json:"error"`
-		CompactMetadata *struct {
-			Trigger   string `json:"trigger"`
-			PreTokens uint64 `json:"pre_tokens"`
-		} `json:"compact_metadata"`
-		ToolUseID  string `json:"tool_use_id"`
-		TaskID     string `json:"task_id"`
-		OutputFile string `json:"output_file"`
+		Attempt     int             `json:"attempt"`
+		MaxRetries  int             `json:"max_retries"`
+		ErrorStatus *int            `json:"error_status"`
+		Error       json.RawMessage `json:"error"`
+		ToolUseID   string          `json:"tool_use_id"`
+		TaskID      string          `json:"task_id"`
+		OutputFile  string          `json:"output_file"`
 	}
 	if json.Unmarshal(rawLine, &sys) != nil {
 		return
@@ -66,28 +62,7 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		return
 	}
 	if sys.Subtype == "compact_boundary" {
-		var preTok uint64
-		trig := "auto"
-		if sys.CompactMetadata != nil {
-			preTok = sys.CompactMetadata.PreTokens
-			if strings.TrimSpace(sys.CompactMetadata.Trigger) != "" {
-				trig = strings.TrimSpace(sys.CompactMetadata.Trigger)
-			}
-		}
-		detail := ""
-		if preTok > 0 {
-			detail = fmt.Sprintf("压缩前 %d tokens", preTok)
-		}
-		b.emitUpdate(s.id, map[string]any{
-			"sessionUpdate": "context_compaction",
-			"title":         "上下文已压缩",
-			"detail":        detail,
-			"status":        "completed",
-			"_meta": map[string]any{
-				"trigger":   trig,
-				"preTokens": preTok,
-			},
-		})
+		b.onCompactBoundary(s, rawLine) // compaction.go
 		return
 	}
 	if sys.Subtype == "init" && (sys.Tools != nil || sys.McpServers != nil) {

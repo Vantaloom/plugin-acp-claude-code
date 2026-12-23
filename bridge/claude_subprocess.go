@@ -1,8 +1,8 @@
 // Package bridge implements a pure-Go, zero-Node.js ACP v1 <-> `claude` (or user-configured launch alias)
 // `--input-format stream-json --output-format stream-json` bridge:
-//   - Zero scattered `.jsonl` files in `~/.claude/projects/`: the official subscription runs with
-//     `--no-session-persistence`; the gateway / direct tracks keep the CLI's session file only inside the
-//     conversation's own CLAUDE_CONFIG_DIR (reset at every launch), for danger-reflection forks (fork_reflection.go).
+//   - The CLI keeps its own session file (the gateway / direct tracks in the conversation's own CLAUDE_CONFIG_DIR,
+//     reset at every launch): a retry, a rollback and a CLI that had to be started again go on in that session
+//     (session_rollback.go), danger reflections fork it (fork_reflection.go).
 //   - 100% Official Subscription Safe in `OfficialTrack` mode: runs the genuine unmodified `claude`
 //     (or user-configured launch alias) binary with its native toolset, native system prompt,
 //     and ambient OAuth credentials untouched.
@@ -66,14 +66,9 @@ type activeTurnState struct {
 	// agentTurnID: set on a turn the CLI started by itself (agent_turns.go); its result is reported, nobody waits on doneCh.
 	agentTurnID string
 	// goalAck: the text of this turn's `<synthetic>` /goal reply (goals.go): not an error, not echoed as the reply.
-	goalAck           string
-	lastAssistantUUID string
-}
-
-type claudeRoundAnchor struct {
-	roundID           string
-	preAssistantUUID  string
-	postAssistantUUID string
+	goalAck string
+	// compaction: what the CLI reported about the /compact this turn is (compaction.go).
+	compaction *compactionResult
 }
 
 type turnOutcome struct {
@@ -124,12 +119,11 @@ type claudeSession struct {
 	subagentTools     map[string]string // a running sub-agent's tool_use id -> tool name (subagent_frames.go)
 	planTurn          bool              // the last turn switched the CLI to plan mode (plan_turn.go)
 	// cliSessionID: the CLI's own session id (assigned on non-official tracks, or captured from stream-json on official).
-	cliSessionID       string
-	// resumeSessionID (L92): when an idle non-official subprocess is stopped between turns to switch to `--effort max`
-	// or reset `--effort` back to default, the next ensureClaudeProcess resumes this same CLI session id seamlessly.
-	resumeSessionID    string
+	cliSessionID string
+	// A CLI that stopped (another effort, a crash, a turn that would not end) goes on with the same session when it is
+	// started again; resumeAtUUID: from this message on (a rollback). head / roundAnchors: session_rollback.go.
 	resumeAtUUID       string
-	lastAssistantUUID  string
+	head               sessionPosition
 	roundAnchors       []claudeRoundAnchor
 	reportedNativeDirs []acp.NativeDirReport
 	// waitingPermission: tool_use ids whose can_use_tool the host is deciding (a reflection forks only for those).
@@ -143,6 +137,10 @@ type claudeSession struct {
 	// taskInputs / planTasks: task calls waiting for their results and the session's task list (task_list.go), by mu.
 	taskInputs map[string]json.RawMessage
 	planTasks  []planTask
+	// pendingCompaction waits for its summary frame; stepNotes: assistant frame uuid -> the tool call it holds
+	// (compaction.go). Guarded by mu.
+	pendingCompaction *compactionReport
+	stepNotes         map[string]string
 }
 
 // Bridge serves standard ACP JSON-RPC upstream while driving `claude` / alias `stream-json` downstream.
@@ -315,30 +313,29 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 		s.mu.Unlock()
 		return nil
 	}
-	resumeID := strings.TrimSpace(s.resumeSessionID)
-	resumeAt := strings.TrimSpace(s.resumeAtUUID)
-	s.resumeSessionID = ""
-	s.resumeAtUUID = ""
+	resumeID, resumeAt, hadMessages := s.cliSessionID, s.resumeAtUUID, s.head.uuid != ""
+	s.stderrBuf.Reset()
 	s.mu.Unlock()
+	if resumeID != "" && sessionFile(b.sessionConfigDir(), resumeID) == "" {
+		if hadMessages {
+			return fmt.Errorf("Claude Code 的会话记录 %s 不见了，接不上之前的上下文", resumeID)
+		}
+		resumeID = "" // no prompt reached it: there is nothing to go on from
+	}
 	cmd, err := b.claudeCommand(s)
 	if err != nil {
 		return err
 	}
 	spawnArgs := cmd.args
-	cliSessionID := ""
-	if b.keepsSessionFile() {
-		if resumeID != "" {
-			cliSessionID = resumeID
-			spawnArgs = append(spawnArgs, "--resume", cliSessionID)
-			if resumeAt != "" {
-				spawnArgs = append(spawnArgs, "--resume-session-at", resumeAt)
-			}
-		} else {
-			cliSessionID = newClaudeSessionUUID()
-			spawnArgs = append(spawnArgs, "--session-id", cliSessionID)
+	cliSessionID := resumeID
+	if resumeID != "" {
+		spawnArgs = append(spawnArgs, "--resume", resumeID)
+		if resumeAt != "" {
+			spawnArgs = append(spawnArgs, "--resume-session-at", resumeAt)
 		}
 	} else {
-		spawnArgs = append(spawnArgs, "--no-session-persistence")
+		cliSessionID = newClaudeSessionUUID()
+		spawnArgs = append(spawnArgs, "--session-id", cliSessionID)
 	}
 
 	inR, inW := io.Pipe()
@@ -369,6 +366,8 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 	s.procCancel = pCancel
 	s.stdinW = inW
 	s.cliSessionID = cliSessionID
+	s.resumeAtUUID = ""
+	s.pendingCompaction = nil
 	s.mu.Unlock()
 
 	go func() {
@@ -376,6 +375,10 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 		_ = outW.Close()
 		_ = inR.Close()
 		s.mu.Lock()
+		if s.mp != mp {
+			s.mu.Unlock()
+			return // stopped on purpose; another process may already be running a turn
+		}
 		s.mp = nil
 		s.stdinW = nil
 		stderrTail := strings.TrimSpace(s.stderrBuf.String())
@@ -396,7 +399,7 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 		}
 	}()
 
-	go b.readClaudeStreamLoop(s, outR)
+	go b.readClaudeStreamLoop(s, mp, outR)
 	b.startInitialize(s)
 	b.syncNativeDirs(s)
 	return nil

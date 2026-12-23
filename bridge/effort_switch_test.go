@@ -100,7 +100,7 @@ func TestL92ClaudeEffortUsesApplyFlagSettingsAndDefersMaxMidTurn(t *testing.T) {
 		t.Fatalf("mid-turn max err = %v, want CodeEffortDeferredToNextTurn", err)
 	}
 
-	// 3. Once the turn is idle (`activeTurn == nil`), `max` stops the idle process and stages `resumeSessionID` so the
+	// 3. Once the turn is idle (`activeTurn == nil`), `max` stops the idle process and the
 	// next prompt resumes the exact same Claude CLI session ID with `--effort max`.
 	s.mu.Lock()
 	s.activeTurn = nil
@@ -111,7 +111,6 @@ func TestL92ClaudeEffortUsesApplyFlagSettingsAndDefersMaxMidTurn(t *testing.T) {
 	// Re-arm with a real sleeping helper process (`go version` exits immediately, or check command args directly):
 	s.mu.Lock()
 	s.effort = "max"
-	s.resumeSessionID = s.cliSessionID
 	s.mu.Unlock()
 	cmd, cmdErr := b.claudeCommand(s)
 	if cmdErr != nil {

@@ -127,6 +127,16 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: out.errMsg}
 			}
 			postUsed, winTok := b.refreshClaudeContextUsage(reqCtx, s)
+			s.mu.Lock()
+			done := ts.compaction
+			s.mu.Unlock()
+			summary := ""
+			if done != nil {
+				summary = done.summary
+				if preUsed == 0 {
+					preUsed = done.preTokens
+				}
+			}
 			detail := ""
 			if preUsed > 0 && postUsed > 0 {
 				detail = fmt.Sprintf("%d -> %d tokens", preUsed, postUsed)
@@ -140,6 +150,7 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 					"trigger":    "manual",
 					"preTokens":  preUsed,
 					"postTokens": postUsed,
+					"summary":    summary,
 				},
 			})
 			return acp.SessionCompactResult{
@@ -197,7 +208,7 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 		}
 
 		s.mu.Lock()
-		preAssistantUUID := s.lastAssistantUUID
+		s.noteRoundStartLocked(turnRoundID)
 		s.turnSeq++
 		ts := &activeTurnState{
 			seq:       s.turnSeq,
@@ -233,16 +244,6 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 			s.mu.Lock()
 			if s.activeTurn == ts {
 				s.activeTurn = nil
-			}
-			if !out.cancelled && !out.isErr && ts.lastAssistantUUID != "" {
-				s.lastAssistantUUID = ts.lastAssistantUUID
-				if turnRoundID != "" {
-					s.roundAnchors = append(s.roundAnchors, claudeRoundAnchor{
-						roundID:           turnRoundID,
-						preAssistantUUID:  preAssistantUUID,
-						postAssistantUUID: ts.lastAssistantUUID,
-					})
-				}
 			}
 			s.mu.Unlock()
 			if out.cancelled {

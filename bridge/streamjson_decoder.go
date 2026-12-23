@@ -8,15 +8,22 @@ import (
 	"strings"
 
 	"vantaloom.dev/sdk/go/acp"
+	"vantaloom.dev/sdk/go/proc"
 )
 
-func (b *Bridge) readClaudeStreamLoop(s *claudeSession, r io.Reader) {
+func (b *Bridge) readClaudeStreamLoop(s *claudeSession, mp *proc.ManagedProcess, r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 32*1024*1024)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 || line[0] != '{' {
 			continue
+		}
+		s.mu.Lock()
+		current := s.mp == mp
+		s.mu.Unlock()
+		if !current {
+			continue // the last words of a process that was stopped are not part of the next one's turn
 		}
 		b.handleClaudeFrame(s, line)
 	}
@@ -41,15 +48,9 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 		b.handleSubagentFrame(s, base.Type, base.ParentToolUseID, rawLine)
 		return
 	}
+	b.settleCompaction(s, base.Type, rawLine) // compaction.go: the frame right after a boundary carries its summary
 	if base.SessionID != "" {
 		b.noteClaudeSessionID(s, base.SessionID)
-	}
-	if base.Type == "assistant" && strings.TrimSpace(base.UUID) != "" {
-		s.mu.Lock()
-		if s.activeTurn != nil {
-			s.activeTurn.lastAssistantUUID = strings.TrimSpace(base.UUID)
-		}
-		s.mu.Unlock()
 	}
 
 	switch base.Type {
@@ -154,6 +155,7 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 
 	case "assistant":
 		var env struct {
+			UUID              string `json:"uuid"`
 			Error             string `json:"error"`
 			APIError          string `json:"api_error"`
 			IsAPIErrorMessage bool   `json:"is_api_error_message"`
@@ -184,6 +186,7 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 		for _, blk := range env.Message.Content {
 			if blk.Type == "tool_use" {
 				s.noteToolCommand(blk.ID, blk.Input)
+				s.noteStep(strings.TrimSpace(env.UUID), blk.Name, blk.Input)
 				s.noteTaskInput(blk.ID, blk.Name, blk.Input)
 			}
 		}
@@ -221,6 +224,7 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 			s.mu.Unlock()
 			return
 		}
+		s.noteHead(env.UUID) // a synthetic reply above is no place to go on from
 		s.mu.Lock()
 		ts := s.activeTurn
 		if ts == nil {
@@ -341,6 +345,7 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 					IsError   bool            `json:"is_error"`
 				} `json:"content"`
 			} `json:"message"`
+			UUID string `json:"uuid"`
 			// ToolUseResult: the tool's structured result (one tool result per message); the task list reads it.
 			ToolUseResult json.RawMessage `json:"tool_use_result"`
 		}
@@ -352,6 +357,9 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 			if blk.Type == "tool_result" {
 				toolResults++
 			}
+		}
+		if toolResults > 0 {
+			s.noteHead(env.UUID) // a round that fails here did this much
 		}
 		for _, blk := range env.Message.Content {
 			if blk.Type != "tool_result" || blk.ToolUseID == "" {
