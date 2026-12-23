@@ -280,6 +280,7 @@ func claudeCodeAdapterSpec() adapterkit.Spec {
 				if gw := strings.TrimRight(strings.TrimSpace(req.GetGatewayBaseUrl()), "/"); gw != "" {
 					draft.Env = append(draft.Env, "VTL_CLAUDE_GATEWAY_URL="+gw)
 				}
+				applyClaudeModelWindows(req, draft)
 				applyClaudeSubagentModels(req, draft, true)
 				return nil
 			}
@@ -368,6 +369,13 @@ func main() {
 			claudeBin := os.Args[i+1]
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			var windows map[string]uint64
+			if raw := os.Getenv(envModelWindows); raw != "" {
+				if err := json.Unmarshal([]byte(raw), &windows); err != nil {
+					fmt.Fprintf(os.Stderr, "%s: %v\n", envModelWindows, err)
+					os.Exit(1)
+				}
+			}
 			_ = bridge.ServeStdio(ctx, bridge.Options{
 				ClaudeExecutablePath: claudeBin,
 				OfficialTrack:        os.Getenv("VTL_CLAUDE_OFFICIAL_TRACK") == "1",
@@ -383,6 +391,7 @@ func main() {
 				SettingsFilePath:     os.Getenv("VTL_CLAUDE_SETTINGS_FILE"),
 				PluginDir:            os.Getenv("VTL_CLAUDE_PLUGIN_DIR"),
 				SubagentEnvJSON:      os.Getenv("VTL_CLAUDE_SUBAGENT_ENV"),
+				ModelWindows:         windows,
 			})
 			return
 		}

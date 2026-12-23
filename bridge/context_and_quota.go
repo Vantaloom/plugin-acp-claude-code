@@ -294,6 +294,7 @@ func (b *Bridge) refreshClaudeContextUsage(parentCtx context.Context, s *claudeS
 		return 0, 0
 	}
 	s.mu.Lock()
+	maxTok = b.measuredWindow(s.modelID, maxTok)
 	s.lastContextUsed = uTok
 	if maxTok > 0 {
 		s.lastContextWindow = maxTok

@@ -51,6 +51,8 @@ type Options struct {
 	// SubagentEnvJSON: the conversation's sub-agent models as CLI environment (ANTHROPIC_DEFAULT_<ALIAS>_MODEL,
 	// CLAUDE_CODE_SUBAGENT_MODEL), applied after the model defaults below; gateway track only (E6 D).
 	SubagentEnvJSON string
+	// ModelWindows: model id -> context window, of the conversation's models whose window is known (model_window.go).
+	ModelWindows map[string]uint64
 }
 
 type activeTurnState struct {
@@ -113,6 +115,7 @@ type claudeSession struct {
 	drainSignal       chan struct{}
 	lastContextUsed   uint64
 	lastContextWindow uint64
+	resolvedModel     string // the model that answered last, by the CLI's name for it
 	controlWaiters    map[string]chan controlReply
 	initReply         chan controlReply // reply to this process's `initialize` (startInitialize)
 	initTools         []string          // tool names from the CLI's system/init message

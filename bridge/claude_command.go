@@ -149,6 +149,7 @@ func (b *Bridge) claudeCommand(s *claudeSession) (claudeCmd, error) {
 				"ANTHROPIC_DEFAULT_OPUS_MODEL="+modelID,
 			)
 		}
+		env = append(env, b.modelWindowEnv(modelID)...)
 		if raw := strings.TrimSpace(b.opts.SubagentEnvJSON); raw != "" {
 			var subEnv []string
 			if err := json.Unmarshal([]byte(raw), &subEnv); err != nil {

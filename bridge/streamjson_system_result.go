@@ -155,17 +155,22 @@ func (b *Bridge) handleClaudeResultFrame(s *claudeSession, subtype string, baseI
 		} `json:"modelUsage"`
 	}
 	_ = json.Unmarshal(rawLine, &resEnv)
-	for _, mu := range resEnv.ModelUsage {
-		if mu.ContextWindow > 0 {
+	for model, mu := range resEnv.ModelUsage {
+		s.mu.Lock()
+		// Sub-agents and side requests run on other models.
+		own := len(resEnv.ModelUsage) == 1 || model == s.resolvedModel || model == s.modelID
+		s.mu.Unlock()
+		if own && mu.ContextWindow > 0 {
 			s.mu.Lock()
-			s.lastContextWindow = mu.ContextWindow
+			window := b.measuredWindow(s.modelID, mu.ContextWindow)
+			s.lastContextWindow = window
 			used := s.lastContextUsed
 			s.mu.Unlock()
 			if used > 0 {
 				b.emitUpdate(s.id, map[string]any{
 					"sessionUpdate": "usage_update",
 					"used":          used,
-					"size":          mu.ContextWindow,
+					"size":          window,
 				})
 			}
 			break

@@ -241,6 +241,9 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 		s.mu.Unlock()
 
 		if resolvedModel := strings.TrimSpace(env.Message.Model); resolvedModel != "" && resolvedModel != "<synthetic>" {
+			s.mu.Lock()
+			s.resolvedModel = resolvedModel
+			s.mu.Unlock()
 			b.emitUpdate(s.id, map[string]any{
 				"sessionUpdate": "session_model_resolved",
 				"_meta":         map[string]any{"modelId": resolvedModel},

@@ -197,9 +197,11 @@ func (b *Bridge) registerACPHandlers() {
 				return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "configId \"model\" requires a non-empty string value"}
 			}
 			s.mu.Lock()
-			hasProc := s.mp != nil
+			hasProc, prevModel := s.mp != nil, s.modelID
 			s.mu.Unlock()
-			if hasProc && val != "default" {
+			if hasProc && b.restartsForWindow(s, prevModel, val) {
+				s.stopProcess()
+			} else if hasProc && val != "default" {
 				targetModel := val
 				if b.opts.DirectTrack {
 					if idx := strings.Index(targetModel, "::"); idx >= 0 && idx+2 < len(targetModel) {
