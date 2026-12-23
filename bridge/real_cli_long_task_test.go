@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -166,5 +167,39 @@ func sameContext(t *testing.T, what string, want, got modelRequest) {
 	t.Logf("%s: %d tokens before, %d after", what, want.tokens, got.tokens)
 	if got.newestSummary() != want.newestSummary() || got.tokens > want.tokens*102/100 || got.tokens < want.tokens*98/100 {
 		t.Fatalf("%s: summary %d and %d tokens, want summary %d and %d tokens", what, got.newestSummary(), got.tokens, want.newestSummary(), want.tokens)
+	}
+}
+
+// The official subscription (here against the scripted model, with a config directory of the test's own): the same
+// summaries and the same way back, except that no session file is written into the user's directory — before a
+// compaction the host takes over.
+func TestRealCLIOfficialTrackGoesOnInItsSession(t *testing.T) {
+	model := newScriptedModel(t, says("ok"))
+	h := startRealCLI(t, model, func(o *Options) {
+		o.GatewayBaseURL, o.OfficialTrack = "", true
+		t.Setenv("ANTHROPIC_BASE_URL", model.srv.URL)
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "test")
+	})
+	files := h.bigFiles(6)
+	h.mustPrompt("r1", "first question ALPHA")
+	model.setNext(readsThenDone(files, "all done"))
+	h.mustPrompt("r2", "read every part BETA")
+	model.setNext(says("ok"))
+	h.mustPrompt("r3", "short question GAMMA")
+	before := model.last()
+	if got := h.compactions(); len(got) == 0 || !strings.Contains(got[0], summaryMark) {
+		t.Fatalf("compactions: %q", got)
+	}
+	if !h.rollback("r3", 2) {
+		t.Fatal("the CLI did not go back to before r3")
+	}
+	h.mustPrompt("r3b", "short question GAMMA")
+	sameContext(t, "retry", before, model.last())
+	files2, _ := filepath.Glob(filepath.Join(h.cfgDir, "projects", "*", "*.jsonl"))
+	if h.rollback("r2", 1) {
+		t.Fatal("the bridge claims to be before the compaction")
+	}
+	if now, _ := filepath.Glob(filepath.Join(h.cfgDir, "projects", "*", "*.jsonl")); len(now) != len(files2) {
+		t.Fatalf("session files were written: %v", now)
 	}
 }
