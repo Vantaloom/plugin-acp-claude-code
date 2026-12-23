@@ -18,7 +18,11 @@ import (
 // CLI bridge — every track. What the server lists follows the host's mount scope: in official subscription the tools a
 // user could add as an MCP server themselves (G6), on a direct endpoint (cross_agent_tools_only) the cross-agent tools,
 // on the gateway all of them.
-func materializeClaudeMCPConfig(req *acphostv1.PrepareLaunchRequest, draft *adapterkit.LaunchDraft) error {
+//
+// replacesOwnTools: the CLI runs without its own file and command tools and Vantaloom's stand in for them. They are
+// in front of the model from the first request on (alwaysLoad) — by default the CLI hides MCP tools behind ToolSearch,
+// which left the model, and every sub-agent, with nothing to read or run until it thought of searching.
+func materializeClaudeMCPConfig(req *acphostv1.PrepareLaunchRequest, draft *adapterkit.LaunchDraft, replacesOwnTools bool) error {
 	ep := req.GetHttpMcpEndpoint()
 	if ep == nil || strings.TrimSpace(ep.GetUrl()) == "" {
 		return nil
@@ -33,15 +37,11 @@ func materializeClaudeMCPConfig(req *acphostv1.PrepareLaunchRequest, draft *adap
 			headers[h.GetName()] = h.GetValue()
 		}
 	}
-	rawMCP, err := json.Marshal(map[string]any{
-		"mcpServers": map[string]any{
-			"vantaloom": map[string]any{
-				"type":    "http",
-				"url":     ep.GetUrl(),
-				"headers": headers,
-			},
-		},
-	})
+	server := map[string]any{"type": "http", "url": ep.GetUrl(), "headers": headers}
+	if replacesOwnTools {
+		server["alwaysLoad"] = true
+	}
+	rawMCP, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"vantaloom": server}})
 	if err != nil {
 		return fmt.Errorf("marshal claude MCP config: %w", err)
 	}

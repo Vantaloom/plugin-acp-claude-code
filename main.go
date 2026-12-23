@@ -227,7 +227,7 @@ func claudeCodeAdapterSpec() adapterkit.Spec {
 					// G6: Vantaloom's MCP (orchestration, browser, installed servers) the way a user adds one
 					// (--mcp-config, asked about like any of their MCP tools) and its skills as a session plugin.
 					draft.ReloadToolsInPlace = true
-					if err := materializeClaudeMCPConfig(req, draft); err != nil {
+					if err := materializeClaudeMCPConfig(req, draft, false); err != nil {
 						return err
 					}
 					if err := materializeClaudeSkillOverrides(req, draft); err != nil {
@@ -264,13 +264,13 @@ func claudeCodeAdapterSpec() adapterkit.Spec {
 						draft.Env = append(draft.Env, "VTL_CLAUDE_NATIVE_SEARCH_OFF=1")
 						draft.MountExtraTools = []string{pluginWebSearchTool}
 					}
-					return materializeClaudeMCPConfig(req, draft)
+					return materializeClaudeMCPConfig(req, draft, false)
 				}
 
 				// Custom / Gateway Track: attach Vantaloom HTTP MCP config + optional gateway & native tool strip
 				draft.ReloadToolsInPlace = true
 				draft.MountOmitTools = gatewayOmittedWebTools() // H11: its own WebSearch (gateway-fulfilled) and WebFetch
-				if err := materializeClaudeMCPConfig(req, draft); err != nil {
+				if err := materializeClaudeMCPConfig(req, draft, req.GetStripNativeTools()); err != nil {
 					return err
 				}
 				if req.GetStripNativeTools() {

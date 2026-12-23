@@ -307,10 +307,17 @@ func startRealCLI(t *testing.T, model *scriptedModel, tune func(*Options)) *real
 	go func() { _ = h.peer.Serve(ctx) }()
 
 	h.call(acp.MethodInitialize, acp.InitializeParams{ProtocolVersion: acp.V1ProtocolVersion()}, nil)
-	var res acp.SessionNewResult
-	h.call(acp.MethodSessionNew, acp.SessionNewParams{Cwd: cwd, Meta: map[string]any{"modelId": "fake-model", "modeId": "unrestricted"}}, &res)
-	h.sid = res.SessionID
+	h.newSession("unrestricted")
 	return h
+}
+
+func (h *realCLI) newSession(mode string, folders ...string) {
+	h.t.Helper()
+	var res acp.SessionNewResult
+	h.call(acp.MethodSessionNew, acp.SessionNewParams{
+		Cwd: h.cwd, AdditionalDirectories: folders, Meta: map[string]any{"modelId": "fake-model", "modeId": mode},
+	}, &res)
+	h.sid = res.SessionID
 }
 
 func (h *realCLI) call(method string, params, out any) {

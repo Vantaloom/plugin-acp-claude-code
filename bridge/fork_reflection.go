@@ -21,7 +21,8 @@ import (
 )
 
 // L75 danger reflection for Claude Code (gateway / direct tracks; the official subscription's auto mode is Claude's
-// own). While a tool call waits for its can_use_tool answer, the host asks the agent to re-think it. The bridge runs
+// own). While a tool call waits — a native one for its can_use_tool answer, a Vantaloom one for its MCP result, which
+// the host holds back while it decides — the host asks the agent to re-think it. The bridge runs
 // the same CLI with the same flags as the session's, plus `--resume <session> --fork-session --session-id <new id>`:
 // Claude Code's own "branch off a copy" of a session — the original session file is only read. The copy gets the
 // question as one more user message (the 「裁决」 tool described at its end; the tool list is the session's, byte for
@@ -103,17 +104,47 @@ func removeForkArtifacts(cfgDir, forkID string) error {
 	return errors.Join(errs...)
 }
 
+// callIsOpenLocked: the model has made this call and its result has not come back (a sub-agent's call included).
+func (s *claudeSession) callIsOpenLocked(id string) bool {
+	if s.waitingPermission[id] {
+		return true
+	}
+	if _, ok := s.subagentTools[id]; ok {
+		return true
+	}
+	if s.activeTurn == nil || s.activeTurn.finishedTools[id] {
+		return false
+	}
+	_, made := s.activeTurn.seenTools[id]
+	return made
+}
+
+// awaitOpenCall reports whether the call can be reflected on ("": the end of a turn, no call). The CLI sends a
+// Vantaloom call to the host and its own report of it to us at the same moment, so the report may still be on its way.
+func (s *claudeSession) awaitOpenCall(ctx context.Context, id string) bool {
+	const reportDelay = 2 * time.Second
+	for deadline := time.Now().Add(reportDelay); ; {
+		s.mu.Lock()
+		ts := s.activeTurn
+		open := s.callIsOpenLocked(id)
+		over := ts == nil || ts.finishedTools[id]
+		s.mu.Unlock()
+		if id == "" {
+			return ts == nil
+		}
+		if open || over || time.Now().After(deadline) || ctx.Err() != nil {
+			return open
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // reflectInFork answers one `_vantaloom/danger_reflection/ask`.
 func (b *Bridge) reflectInFork(ctx context.Context, s *claudeSession, p acp.DangerReflectionParams) acp.DangerReflectionResult {
+	toolCallID := strings.TrimSpace(p.ToolCallID)
+	ready := s.awaitOpenCall(ctx, toolCallID)
 	s.mu.Lock()
 	mainID := s.cliSessionID
-	toolCallID := strings.TrimSpace(p.ToolCallID)
-	ready := false
-	if toolCallID == "" {
-		ready = s.activeTurn == nil
-	} else {
-		ready = s.activeTurn != nil && s.waitingPermission[toolCallID]
-	}
 	s.mu.Unlock()
 	switch {
 	case !b.keepsSessionFile():
@@ -124,7 +155,7 @@ func (b *Bridge) reflectInFork(ctx context.Context, s *claudeSession, p acp.Dang
 		if toolCallID == "" {
 			return acp.DangerReflectionResult{Unsupported: "这个会话此刻仍在运行一轮，不能做轮末反思"}
 		}
-		return acp.DangerReflectionResult{Unsupported: "这条调用此刻没有在等待执行"}
+		return acp.DangerReflectionResult{Unsupported: "Claude Code 这一轮里没有这条还没做完的调用（" + toolCallID + "）"}
 	}
 	cmd, err := b.claudeCommand(s)
 	if err != nil {

@@ -373,6 +373,10 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 				return
 			}
 			tName := ts.seenTools[blk.ToolUseID]
+			if ts.finishedTools == nil {
+				ts.finishedTools = map[string]bool{}
+			}
+			ts.finishedTools[blk.ToolUseID] = true
 			s.mu.Unlock()
 
 			outText := decodeClaudeToolResultContent(blk.Content)

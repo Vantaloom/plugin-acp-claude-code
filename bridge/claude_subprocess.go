@@ -62,6 +62,7 @@ type activeTurnState struct {
 	lastAPIErrorText   string
 	lastAPIErrorStatus int
 	seenTools          map[string]string // toolUseID -> toolName
+	finishedTools      map[string]bool   // the ones whose result is back
 	doneCh             chan turnOutcome
 	// agentTurnID: set on a turn the CLI started by itself (agent_turns.go); its result is reported, nobody waits on doneCh.
 	agentTurnID string
@@ -126,7 +127,7 @@ type claudeSession struct {
 	head               sessionPosition
 	roundAnchors       []claudeRoundAnchor
 	reportedNativeDirs []acp.NativeDirReport
-	// waitingPermission: tool_use ids whose can_use_tool the host is deciding (a reflection forks only for those).
+	// waitingPermission: tool_use ids whose can_use_tool the host is deciding (fork_reflection.go).
 	waitingPermission map[string]bool
 	// goal: the session's goal as last reported; goalTurnSeq / goalCallN: the turn its row belongs to and the row's
 	// number; goalClearRequested: the user typed /goal clear in this turn (goals.go). Guarded by mu.
