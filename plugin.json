@@ -1,7 +1,7 @@
 {
   "id": "official.acp-claude-code",
   "name": "Claude Code",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "api": "1.0",
   "publisher": "Vantaloom",
   "official": true,
