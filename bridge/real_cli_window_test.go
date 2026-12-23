@@ -36,7 +36,7 @@ func TestRealCLIWorksWithTheWindowOfTheModel(t *testing.T) {
 		h.call(acp.MethodSessionSetConfig, acp.SessionSetConfigOptionParams{SessionID: h.sid, ConfigID: "model", Value: id}, nil)
 		model.setNext(says("ok"))
 		h.mustPrompt("on "+id, "go on with "+id)
-		if last := model.last(); !last.contains(`"model":"` + id + `"`) || !strings.Contains(last.raw, summaryMark) {
+		if last := model.last(); !last.contains(`"model":"`+id+`"`) || !strings.Contains(last.raw, summaryMark) {
 			t.Fatalf("on %s: %d tokens, %.200s", id, last.tokens, last.raw)
 		}
 	}
