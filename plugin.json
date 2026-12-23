@@ -8,6 +8,13 @@
   "category": "expert",
   "summary": "在工作台里使用 Claude Code",
   "description": "把本机的 Claude Code 接进工作台。可以用官方订阅，也可以走模型网关，两种方式的配置互不影响。已有的 Claude Code 会话可以导入后接着聊。",
+  "translations": {
+    "en": {
+      "name": "Claude Code",
+      "summary": "Use Claude Code in the workbench",
+      "description": "Connects the Claude Code on this computer to the workbench. Use your official subscription or the model gateway; their settings do not affect each other. Existing Claude Code conversations can be imported and continued."
+    }
+  },
   "permissions": [
     "process",
     "filesystem",
