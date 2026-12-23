@@ -21,6 +21,7 @@ func TestRealCLIUpstreamFaults(t *testing.T) {
 		{name: "empty reply", reply: modelReply{empty: true}, times: 1},
 		{name: "context too long", reply: modelReply{status: 400, errMsg: "prompt is too long: 250000 tokens > 200000 maximum"}, times: 1},
 		{name: "overloaded behind the gateway", reply: overloaded, times: 99, wantErr: "HTTP 529"},
+		{name: "overloaded for a while, behind the gateway", reply: overloaded, times: 4},
 		{name: "overloaded for a while, no gateway", direct: true, reply: overloaded, times: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

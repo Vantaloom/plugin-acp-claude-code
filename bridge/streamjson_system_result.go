@@ -121,17 +121,18 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		if ts == nil {
 			return
 		}
-		// The gateway has already retried by the user's own policy, so a failure that still gets here is final soon.
-		// Without the gateway nobody else retries: the CLI's own policy holds (it also renews its login on a 401).
+		// The gateway retries only when the user has set that, and then the CLI's tries multiply with its own: behind
+		// it the CLI gets fewer, about fifteen seconds' worth. Without the gateway the CLI's own policy holds (it also
+		// renews its login on a 401).
 		viaGateway := !b.opts.OfficialTrack && !b.opts.DirectTrack
 		hard := httpStatus == 400 || httpStatus == 401 || httpStatus == 403 || httpStatus == 404 || httpStatus == 422 || httpStatus == 424
-		if viaGateway && (hard || sys.Attempt > 2) {
+		if viaGateway && (hard || sys.Attempt > gatewayRetries) {
 			b.abortActiveTurnWithError(s, detail)
 			return
 		}
 		maxR := sys.MaxRetries
-		if viaGateway && (maxR <= 0 || maxR > 2) {
-			maxR = 2
+		if viaGateway && (maxR <= 0 || maxR > gatewayRetries) {
+			maxR = gatewayRetries
 		}
 		b.emitUpdate(s.id, map[string]any{
 			"sessionUpdate": "api_retry",
@@ -144,6 +145,9 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		})
 	}
 }
+
+// gatewayRetries is how often the CLI may repeat a refused request behind the gateway; it waits 0.5, 1, 2, 4, 8 s.
+const gatewayRetries = 5
 
 func (b *Bridge) handleClaudeResultFrame(s *claudeSession, subtype string, baseIsErr bool, baseResult string, rawLine []byte) {
 	var resEnv struct {
