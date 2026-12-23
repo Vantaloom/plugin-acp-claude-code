@@ -99,7 +99,10 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 			httpStatus = *sys.ErrorStatus
 		}
 		errSummary := parseControlErrorString(sys.Error)
-		if errSummary == "" {
+		switch {
+		case httpStatus == 0 && (errSummary == "" || errSummary == "unknown"):
+			errSummary = "和模型服务的连接断了，回复没有收完"
+		case errSummary == "":
 			errSummary = "API request failed"
 		}
 		detail := errSummary
@@ -118,13 +121,17 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		if ts == nil {
 			return
 		}
-		if httpStatus == 400 || httpStatus == 401 || httpStatus == 403 || httpStatus == 404 || httpStatus == 422 || httpStatus == 424 || sys.Attempt > 2 {
+		// The gateway has already retried by the user's own policy, so a failure that still gets here is final soon.
+		// Without the gateway nobody else retries: the CLI's own policy holds (it also renews its login on a 401).
+		viaGateway := !b.opts.OfficialTrack && !b.opts.DirectTrack
+		hard := httpStatus == 400 || httpStatus == 401 || httpStatus == 403 || httpStatus == 404 || httpStatus == 422 || httpStatus == 424
+		if viaGateway && (hard || sys.Attempt > 2) {
 			b.abortActiveTurnWithError(s, detail)
 			return
 		}
-		maxR := 2
-		if sys.MaxRetries > 0 && sys.MaxRetries < maxR {
-			maxR = sys.MaxRetries
+		maxR := sys.MaxRetries
+		if viaGateway && (maxR <= 0 || maxR > 2) {
+			maxR = 2
 		}
 		b.emitUpdate(s.id, map[string]any{
 			"sessionUpdate": "api_retry",
