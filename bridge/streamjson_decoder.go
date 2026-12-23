@@ -369,8 +369,12 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 			s.mu.Lock()
 			ts := s.activeTurn
 			if ts == nil {
+				_, cut := s.runningSubagents[blk.ToolUseID]
 				s.mu.Unlock()
-				return
+				if cut { // the turn was stopped, and the sub-agent it waited for with it
+					b.emitSubagentEnds(s, map[string]string{blk.ToolUseID: "killed"})
+				}
+				continue
 			}
 			tName := ts.seenTools[blk.ToolUseID]
 			if ts.finishedTools == nil {
@@ -384,8 +388,12 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 			if blk.IsError {
 				st = "failed"
 			}
-			if !blk.IsError && isClaudeSubagentTool(tName) {
-				b.emitSubagentReport(s, blk.ToolUseID, outText)
+			var structured json.RawMessage
+			if toolResults == 1 {
+				structured = env.ToolUseResult
+			}
+			if isClaudeSubagentTool(tName) {
+				b.onSubagentResult(s, blk.ToolUseID, outText, structured, blk.IsError)
 			}
 			meta := map[string]any{}
 			if tName != "" {
@@ -398,10 +406,6 @@ func (b *Bridge) handleClaudeFrame(s *claudeSession, rawLine []byte) {
 				"rawOutput":     outText,
 				"_meta":         meta,
 			})
-			var structured json.RawMessage
-			if toolResults == 1 {
-				structured = env.ToolUseResult
-			}
 			b.onTaskResult(s, blk.ToolUseID, tName, structured, outText, blk.IsError) // task_list.go
 		}
 		b.syncNativeDirs(s)

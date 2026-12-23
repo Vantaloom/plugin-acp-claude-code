@@ -48,7 +48,7 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		s.noteTaskOutputFile(sys.TaskID, sys.OutputFile)
 		s.noteTaskEnded(sys.TaskID, sys.Status)
 		if id := strings.TrimSpace(sys.ToolUseID); id != "" {
-			b.emitSubagentEnds(s, map[string]string{id: sys.Status})
+			b.onTaskNotification(s, id, sys.Status)
 		}
 		return
 	}

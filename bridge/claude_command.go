@@ -102,6 +102,8 @@ func (b *Bridge) claudeCommand(s *claudeSession) (claudeCmd, error) {
 	}
 
 	env := stripAmbientClaudeHostEnv(os.Environ())
+	// What a sub-agent says while its caller waits for it is part of the flow too; the CLI leaves it out by default.
+	env = append(env, "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1")
 	if b.opts.DirectTrack {
 		if b.opts.NativeSearchOff {
 			cliArgs = append(cliArgs, "--disallowedTools", "WebSearch")

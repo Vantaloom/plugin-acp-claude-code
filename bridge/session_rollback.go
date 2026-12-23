@@ -123,6 +123,7 @@ func (b *Bridge) rollBack(s *claudeSession, roundID string, inclusive bool, rema
 		return false, nil // the user's own ~/.claude: no session files are written there
 	}
 	s.stopProcess() // first: the CLI still writes to its session file
+	b.endLostTasks(s)
 	if folded {
 		copyID := newClaudeSessionUUID()
 		if err := cutSessionCopy(b.sessionConfigDir(), cliID, target.uuid, copyID); err != nil {

@@ -101,6 +101,7 @@ func (b *Bridge) waitTurnDrainBeforePrompt(ctx context.Context, s *claudeSession
 		return &acp.RPCError{Code: acp.CodeRequestCancelled, Message: "cancelled"}
 	case <-timer.C:
 		s.stopProcess()
+		b.endLostTasks(s)
 		return b.ensureClaudeProcess(s)
 	}
 }

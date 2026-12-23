@@ -79,9 +79,27 @@ func xmlField(body, tag string) string {
 	return strings.TrimSpace(body[:j])
 }
 
+// onTaskNotification: a task ended. While the dispatching call itself is still open, its result follows, with the
+// sub-agent's last words: that is the end then (subagent_frames.go).
+func (b *Bridge) onTaskNotification(s *claudeSession, toolUseID, status string) {
+	s.mu.Lock()
+	ts := s.activeTurn
+	resultFollows := false
+	if ts != nil && !ts.finishedTools[toolUseID] {
+		_, resultFollows = ts.seenTools[toolUseID]
+	}
+	s.mu.Unlock()
+	if !resultFollows {
+		b.emitSubagentEnds(s, map[string]string{toolUseID: status})
+	}
+}
+
 // emitSubagentEnds tells the host the sub-agents of these dispatching calls ended.
 func (b *Bridge) emitSubagentEnds(s *claudeSession, ends map[string]string) {
 	for toolUseID, status := range ends {
+		s.mu.Lock()
+		delete(s.runningSubagents, toolUseID)
+		s.mu.Unlock()
 		b.emitUpdate(s.id, map[string]any{
 			"sessionUpdate": "agent_message_chunk",
 			"_meta":         map[string]any{acp.MetaParentToolCallID: toolUseID, acp.MetaSubagentEnded: status},

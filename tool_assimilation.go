@@ -118,11 +118,13 @@ var claudeToolAssimilationRules = []*acphostv1.NativeToolAssimilationRule{
 		CanonicalTool: "vantaloom_process_kill",
 	},
 	{
+		// Detached: the CLI runs sub-agents in the background unless told otherwise, so the call's result is not the
+		// sub-agent's end. The bridge reports every end itself (bridge/subagent_frames.go).
 		NativeNames:      []string{"Agent", "Task"},
 		FlowKind:         "subagent",
 		ActionLabel:      "子代理",
 		AcpKind:          "think",
-		SubagentDispatch: acphostv1.SubagentDispatchMode_SUBAGENT_DISPATCH_MODE_CALL_BOUND,
+		SubagentDispatch: acphostv1.SubagentDispatchMode_SUBAGENT_DISPATCH_MODE_DETACHED,
 	},
 	{
 		NativeNames: []string{"ListAgents", "list_agents", "SendMessage"},

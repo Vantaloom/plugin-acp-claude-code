@@ -118,6 +118,7 @@ type claudeSession struct {
 	initTools         []string          // tool names from the CLI's system/init message
 	initMcpServers    []acp.InspectMcpServer
 	subagentTools     map[string]string // a running sub-agent's tool_use id -> tool name (subagent_frames.go)
+	runningSubagents  map[string]string // the sub-agents at work: dispatching tool_use id -> the last thing it said
 	planTurn          bool              // the last turn switched the CLI to plan mode (plan_turn.go)
 	// cliSessionID: the CLI's own session id (assigned on non-official tracks, or captured from stream-json on official).
 	cliSessionID string
@@ -300,6 +301,9 @@ func (w sessStderrSink) Write(p []byte) (int, error) {
 }
 
 func (s *claudeSession) hasRunningTasksLocked() bool {
+	if len(s.runningSubagents) > 0 {
+		return true
+	}
 	for _, tk := range s.tasks {
 		if tk != nil && tk.info.Running {
 			return true
@@ -392,6 +396,7 @@ func (b *Bridge) ensureClaudeProcess(s *claudeSession) error {
 		s.activeTurn = nil
 		s.failPendingControlRequestsLocked(msg)
 		s.mu.Unlock()
+		b.endLostTasks(s)
 		if ts != nil {
 			select {
 			case ts.doneCh <- turnOutcome{isErr: true, errMsg: msg}:

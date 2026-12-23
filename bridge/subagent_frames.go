@@ -38,11 +38,53 @@ func isClaudeSubagentTool(name string) bool {
 	return false
 }
 
-// emitSubagentReport ends a sub-agent's mirror with its report, before the dispatching call's own update closes it.
+// subagentLaunched: the dispatching call returned at once and the sub-agent works on in the background; its end comes
+// as a task_notification.
+func subagentLaunched(structured json.RawMessage) bool {
+	var r struct {
+		IsAsync bool   `json:"isAsync"`
+		Status  string `json:"status"`
+	}
+	return json.Unmarshal(structured, &r) == nil && (r.IsAsync || r.Status == "async_launched")
+}
+
+// onSubagentResult: the dispatching call returned. Unless the sub-agent works on, this is its end.
+func (b *Bridge) onSubagentResult(s *claudeSession, toolUseID, result string, structured json.RawMessage, failed bool) {
+	if !failed && subagentLaunched(structured) {
+		return
+	}
+	how := "failed"
+	if !failed {
+		how = "completed"
+		b.emitSubagentReport(s, toolUseID, result)
+	}
+	b.emitSubagentEnds(s, map[string]string{toolUseID: how})
+}
+
+// endLostTasks: the CLI process is gone, and its sub-agents and background commands with it.
+func (b *Bridge) endLostTasks(s *claudeSession) {
+	s.mu.Lock()
+	ends := map[string]string{}
+	for id := range s.runningSubagents {
+		ends[id] = "killed"
+	}
+	s.mu.Unlock()
+	b.emitSubagentEnds(s, ends)
+	for _, t := range s.taskList() {
+		if t.Running {
+			s.noteTaskEnded(t.ID, "stopped")
+		}
+	}
+}
+
+// emitSubagentReport puts the sub-agent's report at the end of its mirror.
 func (b *Bridge) emitSubagentReport(s *claudeSession, toolUseID, result string) {
 	report := claudeSubagentReport(result)
-	if report == "" {
-		return
+	s.mu.Lock()
+	said := strings.TrimSpace(s.runningSubagents[toolUseID])
+	s.mu.Unlock()
+	if report == "" || report == said {
+		return // a CLI that forwards the sub-agent's words has already sent it
 	}
 	b.emitUpdate(s.id, map[string]any{
 		"sessionUpdate": "agent_message_chunk",
@@ -72,6 +114,7 @@ type claudeSubagentBlock struct {
 func (b *Bridge) handleSubagentFrame(s *claudeSession, frameType, parentToolUseID string, rawLine []byte) {
 	var env struct {
 		Message struct {
+			Usage   *claudeUsage          `json:"usage"`
 			Content []claudeSubagentBlock `json:"content"`
 		} `json:"message"`
 	}
@@ -91,6 +134,23 @@ func (b *Bridge) handleSubagentFrame(s *claudeSession, frameType, parentToolUseI
 			m["toolName"] = toolName
 		}
 		return m
+	}
+	s.mu.Lock()
+	if s.runningSubagents == nil {
+		s.runningSubagents = map[string]string{}
+	}
+	said := s.runningSubagents[parentToolUseID]
+	for _, blk := range env.Message.Content {
+		if frameType == "assistant" && blk.Type == "text" && blk.Text != "" {
+			said = blk.Text
+		}
+	}
+	s.runningSubagents[parentToolUseID] = said
+	s.mu.Unlock()
+	if u := env.Message.Usage; u != nil {
+		if used := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens + u.OutputTokens; used > 0 {
+			b.emitUpdate(s.id, map[string]any{"sessionUpdate": "usage_update", "used": used, "_meta": meta("")})
+		}
 	}
 	for _, blk := range env.Message.Content {
 		switch blk.Type {
