@@ -58,6 +58,7 @@ type Options struct {
 type activeTurnState struct {
 	seq                uint64
 	isCompactTurn      bool
+	gatewayRetriesHTTP bool
 	sawTextDelta       bool
 	sawThoughtDelta    bool
 	emittedAnyText     bool

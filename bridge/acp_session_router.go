@@ -39,6 +39,9 @@ func (b *Bridge) registerACPHandlers() {
 				true,
 			),
 		}
+		if !b.opts.DirectTrack && !b.opts.OfficialTrack {
+			caps.Meta[acp.AgentMetaGatewayRetries] = true
+		}
 		if b.supportsDangerReflection() {
 			caps.Meta = acp.DangerReflectionCaps(caps.Meta, true)
 		} else {

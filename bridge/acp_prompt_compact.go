@@ -210,10 +210,12 @@ func (b *Bridge) registerACPPromptAndQuotaHandlers() {
 		s.mu.Lock()
 		s.noteRoundStartLocked(turnRoundID)
 		s.turnSeq++
+		retriesHTTP, _ := p.Meta[acp.MetaGatewayRetries].(bool)
 		ts := &activeTurnState{
-			seq:       s.turnSeq,
-			seenTools: make(map[string]string),
-			doneCh:    make(chan turnOutcome, 1),
+			gatewayRetriesHTTP: retriesHTTP,
+			seq:                s.turnSeq,
+			seenTools:          make(map[string]string),
+			doneCh:             make(chan turnOutcome, 1),
 		}
 		s.markTurnStartedLocked(ts)
 		s.goalClearRequested = false

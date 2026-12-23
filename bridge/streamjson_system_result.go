@@ -121,12 +121,11 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		if ts == nil {
 			return
 		}
-		// The gateway retries only when the user has set that, and then the CLI's tries multiply with its own: behind
-		// it the CLI gets fewer, about fifteen seconds' worth. Without the gateway the CLI's own policy holds (it also
-		// renews its login on a 401).
+		// A model with a gateway policy already consumed its HTTP retry budget.
+		// Keep CLI-only transport recovery and both native tracks independent.
 		viaGateway := !b.opts.OfficialTrack && !b.opts.DirectTrack
 		hard := httpStatus == 400 || httpStatus == 401 || httpStatus == 403 || httpStatus == 404 || httpStatus == 422 || httpStatus == 424
-		if viaGateway && (hard || sys.Attempt > gatewayRetries) {
+		if viaGateway && (hard || (ts.gatewayRetriesHTTP && httpStatus >= 400) || sys.Attempt > gatewayRetries) {
 			b.abortActiveTurnWithError(s, detail)
 			return
 		}
