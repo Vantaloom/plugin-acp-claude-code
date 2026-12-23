@@ -1,8 +1,9 @@
 // Binary `vantaloom-plugin-acp-claude-code` is a standalone, hot-replaceable ACP client adapter plugin
 // providing `acp.adapter.claude-code` for Anthropic `Claude Code` (and any user-configured launch alias):
 //   - Built-in Pure-Go ACP Bridge (`--bridge-claude-stdio`): drives official `claude` (or user-configured launch alias)
-//     directly over `--input-format stream-json --output-format stream-json --no-session-persistence`
-//     with ZERO Node.js / `@zed-industries/claude-agent-acp` dependency and ZERO scattered `.jsonl` files!
+//     directly over `--input-format stream-json --output-format stream-json`, with no Node.js and no
+//     `@zed-industries/claude-agent-acp`. The CLI keeps its session file: a retry, a rollback and a restarted CLI go
+//     on in that session, and a compaction's summary is read from it.
 //   - Dual-Track Compliance Isolation:
 //   - `OFFICIAL_SUBSCRIPTION`: 100% unmodified native tools, native system prompt, and ambient OAuth
 //     credentials (zero `ANTHROPIC_BASE_URL` / zero `--disallowedTools` / `SAFE_PROMPT_HANDOFF` relay).
@@ -197,7 +198,7 @@ func claudeCodeAdapterSpec() adapterkit.Spec {
 			}
 
 			// Mode A: Native `claude` CLI OR user-configured launch alias
-			// -> run built-in pure-Go `--bridge-claude-stdio` (`--no-session-persistence`, 0 `.jsonl` scatter!)
+			// -> run built-in pure-Go `--bridge-claude-stdio`
 			if bridge.IsNativeClaudeOrAliasCLI(draft.ExecutablePath) {
 				selfExe, err := os.Executable()
 				if err != nil {
