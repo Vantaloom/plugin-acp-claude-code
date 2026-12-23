@@ -79,3 +79,33 @@ func TestClaudeSubagentReportTakesTheIndentedReport(t *testing.T) {
 		t.Fatalf("unframed output must not become a report, got %q", got)
 	}
 }
+
+func TestSubagentNotificationUsage(t *testing.T) {
+	for _, tc := range []struct {
+		child  bool
+		tokens string
+		want   int
+	}{
+		{true, "23829", 1}, {true, "0", 0}, {false, "23829", 0},
+	} {
+		var out bytes.Buffer
+		b := &Bridge{acpPeer: acp.NewPeer(strings.NewReader(""), &out)}
+		s := &claudeSession{id: "main", runningSubagents: map[string]string{}}
+		if tc.child {
+			s.runningSubagents["dispatch"] = ""
+		}
+		b.handleClaudeFrame(s, []byte(`{"type":"system","subtype":"task_notification","task_id":"task","tool_use_id":"dispatch","status":"completed","usage":{"total_tokens":`+tc.tokens+`}}`))
+		n := 0
+		for _, u := range decodedUpdates(t, &out) {
+			if u.UpdateKind == "usage_update" {
+				if u.ParentToolCallID() != "dispatch" || u.UsedTokens != 23829 {
+					t.Fatalf("wrong usage %+v", u)
+				}
+				n++
+			}
+		}
+		if n != tc.want || s.lastContextUsed != 0 {
+			t.Fatalf("usage leaked or missing: %+v %d", tc, n)
+		}
+	}
+}

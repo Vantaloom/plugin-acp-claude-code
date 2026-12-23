@@ -27,6 +27,9 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		ToolUseID   string          `json:"tool_use_id"`
 		TaskID      string          `json:"task_id"`
 		OutputFile  string          `json:"output_file"`
+		Usage       struct {
+			TotalTokens uint64 `json:"total_tokens"`
+		} `json:"usage"`
 	}
 	if json.Unmarshal(rawLine, &sys) != nil {
 		return
@@ -48,6 +51,18 @@ func (b *Bridge) handleClaudeSystemFrame(s *claudeSession, rawLine []byte) {
 		s.noteTaskOutputFile(sys.TaskID, sys.OutputFile)
 		s.noteTaskEnded(sys.TaskID, sys.Status)
 		if id := strings.TrimSpace(sys.ToolUseID); id != "" {
+			// On streaming gateways the assistant frames can carry zero
+			// usage. The final task notification reports the last turn's
+			// measured tokens, including the cached input. It also fires for
+			// commands, which must not open a child conversation.
+			if used := sys.Usage.TotalTokens; used > 0 {
+				s.mu.Lock()
+				_, child := s.runningSubagents[id]
+				s.mu.Unlock()
+				if child {
+					b.emitUpdate(s.id, map[string]any{"sessionUpdate": "usage_update", "used": used, "_meta": map[string]any{acp.MetaParentToolCallID: id}})
+				}
+			}
 			b.onTaskNotification(s, id, sys.Status)
 		}
 		return
