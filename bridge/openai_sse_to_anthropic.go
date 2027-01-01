@@ -40,7 +40,9 @@ type oaiStreamChunk struct {
 
 func (r *directAnthropicRelay) streamOpenAISSEToAnthropicSSE(w http.ResponseWriter, body io.Reader, in anthInboundReq) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	flusher, _ := w.(http.Flusher)
 
 	sentStart := false

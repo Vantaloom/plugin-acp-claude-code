@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +11,9 @@ import (
 )
 
 type anthInboundReq struct {
+	Metadata *struct {
+		UserID string `json:"user_id"`
+	} `json:"metadata"`
 	Model         string            `json:"model"`
 	Stream        bool              `json:"stream"`
 	MaxTokens     int               `json:"max_tokens"`
@@ -279,6 +281,9 @@ func buildOpenAIChatRequestFromAnthropic(in anthInboundReq, stripReasoning bool,
 		"messages": oaiMsgs,
 		"stream":   true,
 	}
+	if in.Metadata != nil && in.Metadata.UserID != "" {
+		payload["user"] = in.Metadata.UserID
+	}
 	if !stripStreamOpts {
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
@@ -289,10 +294,14 @@ func buildOpenAIChatRequestFromAnthropic(in anthInboundReq, stripReasoning bool,
 		payload["tools"] = oaiTools
 		if len(bytes.TrimSpace(in.ToolChoice)) > 0 {
 			var tc struct {
-				Type string `json:"type"`
-				Name string `json:"name"`
+				DisableParallel *bool  `json:"disable_parallel_tool_use"`
+				Type            string `json:"type"`
+				Name            string `json:"name"`
 			}
 			if json.Unmarshal(in.ToolChoice, &tc) == nil {
+				if tc.DisableParallel != nil {
+					payload["parallel_tool_calls"] = !*tc.DisableParallel
+				}
 				switch tc.Type {
 				case "auto":
 					payload["tool_choice"] = "auto"
@@ -332,7 +341,8 @@ func buildOpenAIChatRequestFromAnthropic(in anthInboundReq, stripReasoning bool,
 		if eff == "low" || eff == "medium" || eff == "high" {
 			payload["reasoning_effort"] = eff
 		}
-	} else if in.Temperature != nil {
+	}
+	if in.Temperature != nil {
 		payload["temperature"] = *in.Temperature
 	}
 	if in.TopP != nil {
@@ -341,7 +351,7 @@ func buildOpenAIChatRequestFromAnthropic(in anthInboundReq, stripReasoning bool,
 	return json.Marshal(payload)
 }
 
-func (r *directAnthropicRelay) translateViaOpenAIChatV1(w http.ResponseWriter, ctx context.Context, rawBody []byte) {
+func (r *directAnthropicRelay) translateViaOpenAIChatV1(w http.ResponseWriter, req *http.Request, rawBody []byte) {
 	var in anthInboundReq
 	if err := json.Unmarshal(rawBody, &in); err != nil {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -353,6 +363,7 @@ func (r *directAnthropicRelay) translateViaOpenAIChatV1(w http.ResponseWriter, c
 		return
 	}
 
+	source := llmwire.CaptureRelaySource(req)
 	var resp *http.Response
 	stripReasoning := false
 	stripStreamOpts := false
@@ -362,48 +373,59 @@ func (r *directAnthropicRelay) translateViaOpenAIChatV1(w http.ResponseWriter, c
 			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
 		}
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(oaiBytes))
+		upReq, err := source.Request(req.Context(), http.MethodPost, targetURL, oaiBytes, true)
 		if err != nil {
 			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
 		}
+		upReq.Header.Set("Content-Type", "application/json")
+		upReq.Header.Set("Accept", "text/event-stream, application/json")
 		r.applyUpstreamHeaders(upReq.Header, false)
-		upReq.Header.Set("Accept", "text/event-stream")
 
 		res, doErr := r.client.Do(upReq)
 		if doErr != nil {
 			writeAnthropicErr(w, http.StatusFailedDependency, "connection_failed", "connection_failed: "+doErr.Error())
 			return
 		}
+		if res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusResetContent {
+			defer res.Body.Close()
+			llmwire.RelayResponse(w, res, nil)
+			return
+		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
 			resp = res
 			break
 		}
-		errBody := llmwire.ReadBoundedErrorBody(res.Body)
-		_ = res.Body.Close()
+		errBody := string(llmwire.InspectRelayRejection(res))
 		lowErr := strings.ToLower(errBody)
 		if (res.StatusCode == 400 || res.StatusCode == 422) && attempt == 0 &&
-			(strings.Contains(lowErr, "reasoning") ||
-				strings.Contains(lowErr, "stream_options") ||
-				strings.Contains(lowErr, "unknown") ||
-				strings.Contains(lowErr, "unrecognized") ||
-				strings.Contains(lowErr, "extra_forbidden")) {
+			(llmwire.IsUnsupportedChatOption(lowErr) || strings.Contains(lowErr, "reasoning_content")) {
+			res.Body.Close()
 			stripReasoning = true
 			stripStreamOpts = true
 			continue
 		}
-		writeAnthropicErr(w, res.StatusCode, fmt.Sprintf("http_%d", res.StatusCode), fmt.Sprintf("HTTP %d from %s: %s", res.StatusCode, targetURL, errBody))
+		defer res.Body.Close()
+		llmwire.RelayResponse(w, res, nil)
 		return
 	}
 	defer resp.Body.Close()
+	decoded, err := llmwire.OpenRelayResponseBody(resp)
+	if err != nil {
+		writeAnthropicErr(w, http.StatusBadGateway, "api_error", err.Error())
+		return
+	}
+	defer decoded.Close()
+	w, finish := llmwire.TranslatedResponse(w, resp)
+	defer finish()
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
-		r.decodeNonStreamOpenAIToAnthropic(w, resp.Body, in)
+		r.decodeNonStreamOpenAIToAnthropic(w, decoded, in)
 		return
 	}
 	if !in.Stream {
-		r.collectOpenAISSEToAnthropicJSON(w, resp.Body, in)
+		r.collectOpenAISSEToAnthropicJSON(w, decoded, in)
 		return
 	}
-	r.streamOpenAISSEToAnthropicSSE(w, resp.Body, in)
+	r.streamOpenAISSEToAnthropicSSE(w, decoded, in)
 }

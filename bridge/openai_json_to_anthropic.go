@@ -143,7 +143,9 @@ func (r *directAnthropicRelay) decodeNonStreamOpenAIToAnthropic(w http.ResponseW
 
 	// Inbound asked for SSE, upstream returned non-stream JSON -> emit valid Anthropic SSE frames (including signature_delta)!
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	flusher, _ := w.(http.Flusher)
 	writeSSE(w, "message_start", map[string]any{
 		"type": "message_start",

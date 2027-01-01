@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -47,7 +46,7 @@ func startDirectAnthropicRelay(rawBaseURL, apiKey, headersJSON string) (*directA
 		rawBaseURL: trimmedURL,
 		apiKey:     strings.TrimSpace(apiKey),
 		headers:    hdrs,
-		client:     llmwire.UpstreamHTTPClientForTarget(trimmedURL, os.Getenv("VTL_OUTBOUND_PROXY_URL")),
+		client:     llmwire.NewRelayClient(trimmedURL, os.Getenv("VTL_OUTBOUND_PROXY_URL")),
 		ln:         ln,
 	}
 	mux := http.NewServeMux()
@@ -94,7 +93,7 @@ func (r *directAnthropicRelay) usesNativeMessages() bool {
 	return !strings.HasSuffix(path, "/chat/completions") && !strings.HasSuffix(path, "/chat/completion")
 }
 
-func (r *directAnthropicRelay) nativeURL(req *http.Request, count bool) string {
+func (r *directAnthropicRelay) nativeURL(count bool) string {
 	target, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "anthropic-v1")
 	u, e := url.Parse(target)
 	if e != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
@@ -106,15 +105,9 @@ func (r *directAnthropicRelay) nativeURL(req *http.Request, count bool) string {
 	if count {
 		u.Path = strings.TrimRight(u.Path, "/") + "/count_tokens"
 	}
-	return forwardQuery(u.String(), req)
+	return u.String()
 }
-func (r *directAnthropicRelay) nativeHeaders(dst, src http.Header) {
-	forwardClaudeClientIdentity(dst, src)
-	r.applyUpstreamHeaders(dst, true)
-}
-
 func (r *directAnthropicRelay) applyUpstreamHeaders(h http.Header, anthropicNative bool) {
-	h.Set("Content-Type", "application/json")
 	if r.apiKey != "" {
 		if anthropicNative {
 			h.Set("x-api-key", r.apiKey)
@@ -210,38 +203,15 @@ func estimateToolResultCharsExcludingImages(raw json.RawMessage, imageTokens *in
 }
 
 func (r *directAnthropicRelay) handleCountTokens(w http.ResponseWriter, req *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(req.Body, 32<<20))
+	if r.usesNativeMessages() {
+		r.handleNativeMessages(w, req, true)
+		return
+	}
+	_, body, err := llmwire.ReadRelayBody(w, req)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-
-	if r.usesNativeMessages() {
-		msgURL := r.nativeURL(req, true)
-		if strings.TrimSpace(msgURL) == "" {
-			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream anthropic URL")
-			return
-		}
-		countURL := msgURL
-		sanitized := sanitizeForgedThinkingSignaturesForNativeAnthropic(body)
-		upReq, reqErr := http.NewRequestWithContext(req.Context(), http.MethodPost, countURL, bytes.NewReader(sanitized))
-		if reqErr != nil {
-			writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", reqErr.Error())
-			return
-		}
-		r.nativeHeaders(upReq.Header, req.Header)
-		resp, doErr := r.client.Do(upReq)
-		if doErr != nil {
-			writeAnthropicErr(w, http.StatusBadGateway, "api_error", doErr.Error())
-			return
-		}
-		defer resp.Body.Close()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
-		return
-	}
-
 	approx := estimateAnthropicInputTokensExcludingBase64Images(body)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"input_tokens": approx})
@@ -249,44 +219,20 @@ func (r *directAnthropicRelay) handleCountTokens(w http.ResponseWriter, req *htt
 
 func (r *directAnthropicRelay) handleModels(w http.ResponseWriter, req *http.Request) {
 	modelsURL, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "models")
-	if strings.TrimSpace(modelsURL) == "" {
-		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream models URL")
-		return
-	}
-	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodGet, forwardQuery(modelsURL, req), nil)
-	if err != nil {
-		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
-	}
-	if r.usesNativeMessages() {
-		r.nativeHeaders(upReq.Header, req.Header)
-	} else {
-		r.applyUpstreamHeaders(upReq.Header, false)
-	}
-	upReq.Header.Set("Accept", "application/json")
-	resp, err := r.client.Do(upReq)
-	if err != nil {
-		writeAnthropicErr(w, http.StatusFailedDependency, "connection_failed", "connection_failed: "+err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	r.forward(w, req, modelsURL, nil, false)
 }
 
 func (r *directAnthropicRelay) handleMessages(w http.ResponseWriter, req *http.Request) {
-	rawBody, err := io.ReadAll(io.LimitReader(req.Body, 32<<20))
+	if r.usesNativeMessages() {
+		r.handleNativeMessages(w, req, false)
+		return
+	}
+	_, rawBody, err := llmwire.ReadRelayBody(w, req)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-
-	if r.usesNativeMessages() {
-		r.forwardNativeAnthropic(w, req, rawBody)
-		return
-	}
-	r.translateViaOpenAIChatV1(w, req.Context(), rawBody)
+	r.translateViaOpenAIChatV1(w, req, rawBody)
 }
 
 // sanitizeForgedThinkingSignaturesForNativeAnthropic strips non-cryptographic placeholder signatures
@@ -296,7 +242,9 @@ func sanitizeForgedThinkingSignaturesForNativeAnthropic(rawBody []byte) []byte {
 		return rawBody
 	}
 	var doc map[string]any
-	if json.Unmarshal(rawBody, &doc) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(rawBody))
+	decoder.UseNumber()
+	if !json.Valid(rawBody) || decoder.Decode(&doc) != nil {
 		return rawBody
 	}
 	msgs, ok := doc["messages"].([]any)
@@ -329,6 +277,9 @@ func sanitizeForgedThinkingSignaturesForNativeAnthropic(rawBody []byte) []byte {
 			}
 			filtered = append(filtered, item)
 		}
+		if len(filtered) == len(arr) {
+			continue
+		}
 		if len(filtered) == 0 {
 			filtered = []any{map[string]any{"type": "text", "text": "..."}}
 		}
@@ -344,43 +295,37 @@ func sanitizeForgedThinkingSignaturesForNativeAnthropic(rawBody []byte) []byte {
 	return out
 }
 
-func (r *directAnthropicRelay) forwardNativeAnthropic(w http.ResponseWriter, req *http.Request, rawBody []byte) {
-	targetURL := r.nativeURL(req, false)
-	if strings.TrimSpace(targetURL) == "" {
-		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream anthropic URL")
+func (r *directAnthropicRelay) handleNativeMessages(w http.ResponseWriter, req *http.Request, count bool) {
+	wire, decoded, err := llmwire.ReadRelayBody(w, req)
+	if err != nil {
+		// An opaque encoding cannot be checked for synthetic placeholder fields.
+		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	sanitized := sanitizeForgedThinkingSignaturesForNativeAnthropic(rawBody)
-	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodPost, targetURL, bytes.NewReader(sanitized))
+	body := sanitizeForgedThinkingSignaturesForNativeAnthropic(decoded)
+	edited := !bytes.Equal(body, decoded)
+	if !edited {
+		body = wire
+	}
+	r.forward(w, req, r.nativeURL(count), body, edited)
+}
+
+func (r *directAnthropicRelay) forward(w http.ResponseWriter, req *http.Request, target string, body []byte, edited bool) {
+	if target == "" {
+		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", "empty upstream URL")
+		return
+	}
+	upReq, err := llmwire.CaptureRelaySource(req).Request(req.Context(), req.Method, target, body, edited)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	r.nativeHeaders(upReq.Header, req.Header)
+	r.applyUpstreamHeaders(upReq.Header, r.usesNativeMessages())
 	resp, err := r.client.Do(upReq)
 	if err != nil {
 		writeAnthropicErr(w, http.StatusFailedDependency, "connection_failed", "connection_failed: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
-	for k, vals := range resp.Header {
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 16*1024)
-	for {
-		n, rErr := resp.Body.Read(buf)
-		if n > 0 {
-			_, _ = w.Write(buf[:n])
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if rErr != nil {
-			break
-		}
-	}
+	llmwire.RelayResponse(w, resp, nil)
 }
